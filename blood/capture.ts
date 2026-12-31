@@ -11,6 +11,9 @@ const INSTRUMENTS = {
   alto: { program: 65, notes: [53, 58, 63, 68, 72], attack: [0, 0.09], sustain: [0.5, 1.3] },
   bandoneon: { program: 23, notes: [52, 57, 62, 67, 72], attack: [0, 0.09], sustain: [0.5, 1.3] },
   bass: { program: 32, notes: [31, 34, 38, 41, 45], attack: [0, 0.09], sustain: [0.15, 0.7] },
+  violin: { program: 40, notes: [55, 62, 69, 76, 83], attack: [0, 0.12], sustain: [0.5, 1.3] },
+  piano: { program: 0, notes: [36, 48, 60, 67, 72], attack: [0, 0.06], sustain: [0.1, 0.6] },
+  guitar: { program: 27, notes: [48, 55, 60, 67, 72], attack: [0, 0.06], sustain: [0.1, 0.6] },
 }
 
 /** A one-note standard MIDI file, 96 ticks to the quarter at 60 bpm. */

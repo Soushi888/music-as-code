@@ -1,0 +1,127 @@
+/// The rest of the quintet. Parts: 0 bass, 1 saxophone, 2 violin, 3 piano, 4 electric
+/// guitar, 5 to 7 bandoneón, 8 percussion on the wood.
+namespace muse
+
+/// The violin: a slow bow, a vibrato that arrives and widens, a swell on every long note.
+pub fn violin(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let table = captured_violin()
+    let bitten = captured_violin_attack()
+    let at = violin_notes()
+    let rate = SAMPLE_RATE.to_f64()
+    let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
+    let count = 0u64
+    for e in events {
+        if e.part == 2 {
+            count += 1u64
+            let start = (std.num.max(seconds(e.onset, bpm) + 0.012 * quirk(count * 41), 0.0) * rate).to_u64()
+            let length = seconds(e.dur, bpm)
+            let frames = ((length + 0.12) * rate).to_u64()
+            let hz = midi_hz(e.midi)
+            let phase = 0.0f64
+            for i in 0..frames {
+                if start + i >= out.len() { break }
+                let t = i.to_f64() / rate
+                let bow = std.num.min(t / 0.09, 1.0)
+                let release = if t > length { std.num.max(1.0 - (t - length) / 0.12, 0.0) } else { 1.0 }
+                let swell = 0.7 + 0.3 * std.f64.sin(3.141592653589793 * std.num.min(t / length, 1.0))
+                let depth = 0.009 * std.num.min(std.num.max((t - 0.15) / 0.4, 0.0), 1.0)
+                phase += hz * (1.0 + depth * std.f64.sin(6.283185307179586 * 5.7 * t)) / rate
+                let bite = std.num.max(1.0 - t / 0.14, 0.0)
+                let sum = 0.0
+                for h in 0..14 {
+                    let weight = captured_level(table, at, e.midi, h) * (1.0 - bite) + captured_level(bitten, at, e.midi, h) * bite
+                    sum += weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
+                }
+                out[start + i] += (sum * bow * release * swell * 0.16).to_f32()
+            }
+        }
+    }
+    out
+}
+
+/// Struck or picked strings, for the piano and the guitar: they ring and die, the high
+/// harmonics first.
+pub fn struck(events: Vec<Event>, bpm: i64, total: f64, part: u64, table: [[f64; 20]; 5], bitten: [[f64; 20]; 5], at: [i32; 5], dying: f64) -> Vec<f32> {
+    let rate = SAMPLE_RATE.to_f64()
+    let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
+    let count = 0u64
+    for e in events {
+        if e.part == part {
+            count += 1u64
+            let start = (std.num.max(seconds(e.onset, bpm) + 0.008 * quirk(count * 53 + part), 0.0) * rate).to_u64()
+            let length = seconds(e.dur, bpm)
+            let frames = ((length + 0.15) * rate).to_u64()
+            let hz = midi_hz(e.midi)
+            let strong = (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 8 == 0
+            let weight = (1.0 + 0.16 * quirk(count * 59)) * (if strong { 1.3 } else { 1.0 })
+            for i in 0..frames {
+                if start + i >= out.len() { break }
+                let t = i.to_f64() / rate
+                let attack = std.num.min(t / 0.003, 1.0)
+                let release = if t > length { std.num.max(1.0 - (t - length) / 0.15, 0.0) } else { 1.0 }
+                let bite = std.num.max(1.0 - t / 0.05, 0.0)
+                let sum = 0.0
+                for h in 0..12 {
+                    let level = captured_level(table, at, e.midi, h) * (1.0 - bite) + captured_level(bitten, at, e.midi, h) * bite
+                    let ring = std.f64.pow(2.718281828459045, 0.0 - dying * (1.0 + 0.35 * h.to_f64()) * t)
+                    sum += level * ring * std.f64.sin(6.283185307179586 * hz * (h + 1).to_f64() * t)
+                }
+                out[start + i] += (sum * attack * release * weight * 0.2).to_f32()
+            }
+        }
+    }
+    out
+}
+
+/// The wood and the bow as drums: a low note is a golpe on the box, a high one a chicharra,
+/// the scratch behind the violin's bridge.
+pub fn percussion(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let rate = SAMPLE_RATE.to_f64()
+    let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
+    let noise = 11u64
+    for e in events {
+        if e.part == 8 {
+            let start = (seconds(e.onset, bpm) * rate).to_u64()
+            let scratch = e.midi >= 60
+            let rasp = formant(3200.0, 1400.0)
+            for i in 0..(0.09 * rate).to_u64() {
+                if start + i >= out.len() { break }
+                let t = i.to_f64() / rate
+                noise = (noise * 1103515245 + 12345) % 2147483648
+                let hiss = noise.to_f64() / 1073741824.0 - 1.0
+                let x = if scratch {
+                    rasp.step(hiss) * std.f64.abs(std.f64.sin(6.283185307179586 * 55.0 * t)) * std.num.min(t / 0.008, 1.0) * std.num.max(1.0 - t / 0.08, 0.0) * 2.2
+                } else {
+                    let fade = std.f64.pow(2.718281828459045, 0.0 - 45.0 * t)
+                    (std.f64.sin(6.283185307179586 * 92.0 * t) + 0.5 * std.f64.sin(6.283185307179586 * 355.0 * t) + 0.35 * hiss * std.num.max(1.0 - t / 0.006, 0.0)) * fade * 0.6
+                }
+                out[start + i] += x.to_f32()
+            }
+        }
+    }
+    out
+}
+
+/// Places a mono voice between the two speakers, at a peak of its own.
+fn seat(mut stereo: Vec<f32>, voice: Vec<f32>, peak: f32, left: f32) {
+    let top = 0.02f32
+    for x in voice { top = std.num.max(top, std.num.max(x, 0.0f32 - x)) }
+    let gain = peak / top
+    for i in 0..voice.len() {
+        if i * 2 + 1 < stereo.len() {
+            stereo[i * 2] += voice[i] * gain * left
+            stereo[i * 2 + 1] += voice[i] * gain * (1.0f32 - left)
+        }
+    }
+}
+
+/// The quintet and the saxophone in one room, each on its own chair.
+pub fn quintet(mut stereo: Vec<f32>, events: Vec<Event>, bpm: i64, total: f64, amount: f64) {
+    seat(mut stereo, room(violin(events, bpm, total), amount), 0.24f32, 0.72f32)
+    let piano = struck(events, bpm, total, 3u64, captured_piano(), captured_piano_attack(), piano_notes(), 1.6)
+    seat(mut stereo, room(piano, amount * 0.7), 0.26f32, 0.32f32)
+    let guitar = struck(events, bpm, total, 4u64, captured_guitar(), captured_guitar_attack(), guitar_notes(), 2.2)
+    seat(mut stereo, room(guitar, amount), 0.17f32, 0.22f32)
+    seat(mut stereo, room(bandoneon(events, bpm, total), amount), 0.28f32, 0.64f32)
+    seat(mut stereo, room(percussion(events, bpm, total), amount * 0.5), 0.14f32, 0.5f32)
+}

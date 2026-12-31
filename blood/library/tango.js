@@ -3,29 +3,30 @@
 
 // A chord: its tones as scale degrees (a sharp is the raised one), the bass root and
 // fifth, and the bandoneón's three notes.
-const chord = (tones, root, fifth, high) => ({ tones: tones.split(" "), root, fifth, high: high.split(" ") })
+// Three bandoneón notes, most with a half step rubbing inside, and one for the violin.
+const chord = (tones, root, fifth, high, top) => ({ tones: tones.split(" "), root, fifth, high: high.split(" "), top })
 
 // Down the circle of fifths: every bar the harmony climbs a fourth.
 const CIRCLE = [
-  chord("1 3 5", "F2", "C2", "Ab3 C4 F4"),
-  chord("4 6 1", "Bb1", "F2", "Ab3 Db4 F4"),
-  chord("7 2 4", "Eb2", "Bb1", "G3 Db4 Eb4"),
-  chord("3 5 7", "Ab1", "Eb2", "G3 C4 Eb4"),
-  chord("6 1 3", "Db2", "Ab1", "F3 C4 Db4"),
-  chord("2 4 6", "G1", "Db2", "F3 Bb3 Db4"),
-  chord("5 #7 2", "C2", "G1", "E3 Bb3 C4"),
-  chord("1 3 5", "F2", "C2", "Ab3 C4 F4"),
+  chord("1 3 5", "F2", "C2", "G3 Ab3 C4", "C5"),
+  chord("4 6 1", "Bb1", "F2", "C4 Db4 F4", "Bb4"),
+  chord("7 2 4", "Eb2", "Bb1", "G3 Db4 E4", "Bb4"),
+  chord("3 5 7", "Ab1", "Eb2", "G3 Ab3 C4", "G4"),
+  chord("6 1 3", "Db2", "Ab1", "C4 Db4 F4", "F4"),
+  chord("2 4 6", "G1", "Db2", "F3 Bb3 Db4", "F4"),
+  chord("5 #7 2", "C2", "G1", "E3 Bb3 Db4", "E4"),
+  chord("1 3 5", "F2", "C2", "G3 Ab3 C4", "F4"),
 ]
-// The lament: the bass walks down by half steps from the tonic to the dominant.
+// The lament: the bass walks down by half steps while the violin climbs against it.
 const LAMENT = [
-  chord("1 3 5", "F2", "C2", "Ab3 C4 F4"),
-  chord("5 #7 2", "E2", "C2", "G3 C4 E4"),
-  chord("3 5 1", "Eb2", "C2", "Ab3 C4 Eb4"),
-  chord("4 #6 1", "D2", "Bb1", "F3 Bb3 D4"),
-  chord("6 1 3", "Db2", "Ab1", "F3 Ab3 C4"),
-  chord("1 3 5", "C2", "F2", "F3 Ab3 C4"),
-  chord("5 #7 2", "C2", "G1", "E3 Bb3 C4"),
-  chord("1 3 5", "F2", "C2", "F3 Ab3 C4"),
+  chord("1 3 5", "F2", "C2", "G3 Ab3 C4", "C5"),
+  chord("5 #7 2", "E2", "C2", "G3 C4 E4", "C5"),
+  chord("3 5 1", "Eb2", "C2", "Ab3 C4 Eb4", "C5"),
+  chord("4 #6 1", "D2", "Bb1", "F3 Bb3 D4", "D5"),
+  chord("6 1 3", "Db2", "Ab1", "F3 Ab3 C4", "F5"),
+  chord("1 3 5", "C2", "F2", "F3 Ab3 C4", "F5"),
+  chord("5 #7 2", "C2", "G1", "E3 Bb3 Db4", "E5"),
+  chord("1 3 5", "F2", "C2", "G3 Ab3 C4", "F5"),
 ]
 
 // Heights count scale steps from the low tonic: 0 is "1," and 11 is "5".
@@ -124,11 +125,87 @@ function cadence(sung, sharp, pick) {
   return sung
 }
 
-const chordVoices = (chords, rhythm) =>
-  [0, 1, 2].map((i) => ({
-    voice: `chord${i + 1}`,
-    lines: [chords.slice(0, 4), chords.slice(4)].map((half) => ({ notes: half.flatMap((c) => rhythm(c.high[i])) })),
-  }))
+// Accompaniments, a bar each (library/piazzolla.md, sections 1 and 5). Chosen per phrase.
+const REST = ["r:w"]
+const GOLPE = "C2"
+const CHICHARRA = "C5"
+const BASS = {
+  // Four even quarters under the 3 + 3 + 2 above: the friction of the two metres.
+  marcato: (c) => [`${c.root}:q`, `${c.fifth}:q`, `${c.root}:q`, `${c.fifth}:q`],
+  sincopa: (c) => [`${c.root}:e`, `${c.root}:e`, "r:e", `${c.root}:e`, `${c.fifth}:q`, "r:e", `${c.root}:e`],
+  milonga: (c) => [`${c.root}:q.`, `${c.root}:e`, `${c.fifth}:q`, `${c.fifth}:q`],
+}
+const stab = (note) => [`${note}:e`, "r:q", `${note}:e`, "r:q", `${note}:e`, "r:e"]
+const BANDONEON = {
+  marcato: stab,
+  sincopa: (note) => [`${note}:e`, `${note}:e`, "r:q", `${note}:e`, `${note}:q`, "r:e"],
+  milonga: (note) => [`${note}:w`],
+}
+const PIANO = {
+  marcato: (note) => [`${note}:e`, "r:e", `${note}:e`, "r:e", `${note}:e`, "r:e", `${note}:e`, "r:e"],
+  sincopa: (note) => [`${note}:e`, "r:e", "r:e", `${note}:e`, "r:q", "r:e", `${note}:e`],
+  milonga: (note) => ["r:q", `${note}:q`, "r:q", `${note}:q`],
+}
+// The right hand an octave above the bandoneón.
+const higher = (note) => note.replace(/\d/, (octave) => Number(octave) + 1)
+const arpeggio = ([a, b, c]) => ["r:e", ...[a, b, c, b, a, b, c].map((n) => `${higher(n)}:e`)]
+
+/** A voice over eight bars; `bar` answers for each of the first seven, `end` for the last. */
+const eight = (chords, bar, end) => chords.map((c, i) => (i === 7 ? end(c) : bar(c, i)))
+const inFours = (bars) => [bars.slice(0, 4), bars.slice(4)].map((half) => ({ notes: half.flat() }))
+
+function orchestra(chords, sung, sharp, pick) {
+  const before = chords[6]
+  const pattern = sharp ? [pick(["marcato", "sincopa"]), pick(["marcato", "sincopa"])] : ["milonga", "milonga"]
+  const half = (i) => pattern[i < 4 ? 0 : 1]
+  // The close: the dominant and the tonic struck twice (chan-chan), or one long chord.
+  const close = (from, to) => (sharp ? [`${from}:q`, `${to}:q`, "r:h"] : [`${to}:w`])
+
+  const bass = eight(chords, (c, i) => BASS[half(i)](c), (c) => [`${before.root}:q`, `${c.root}:q`, "r:h"])
+  // The violin waits, then sings a long line against the saxophone.
+  const violin = eight(
+    chords,
+    (c, i) => (sharp && i < 4 ? REST : !sharp && i < 2 ? REST : [`${c.top}:h.`, `${chords[i + 1].top}:q`]),
+    (c) => close(before.top, c.top),
+  )
+  const piano = eight(
+    chords,
+    (c, i) => (!sharp && i < 4 ? REST : PIANO[half(i)](higher(c.high[0]))),
+    (c) => close(higher(before.high[0]), higher(c.high[0])),
+  )
+  // Arpeggios under the song; in the marked tango, only a run at the end of each half.
+  const guitar = eight(
+    chords,
+    (c, i) => (!sharp ? arpeggio(c.high) : i === 3 ? arpeggio(c.high) : REST),
+    (c) => close(before.high[2], c.high[2]),
+  )
+  const bandoneon = [0, 1, 2].map((voice) =>
+    eight(
+      chords,
+      // In the song the bellows stay shut until the second half.
+      (c, i) => (!sharp && i < 4 ? REST : BANDONEON[half(i)](c.high[voice])),
+      (c) => close(before.high[voice], c.high[voice]),
+    ),
+  )
+  const percussion = eight(
+    chords,
+    (c, i) => {
+      if (!sharp) return REST
+      if (i < 2) return ["r:q", `${CHICHARRA}:e`, `${CHICHARRA}:e`, "r:q", `${CHICHARRA}:e`, `${CHICHARRA}:e`]
+      return i % 2 ? ["r:q", `${GOLPE}:e`, "r:e", "r:q", `${GOLPE}:e`, `${GOLPE}:e`] : REST
+    },
+    () => [`${GOLPE}:q`, `${GOLPE}:q`, "r:h"],
+  )
+  return [
+    { voice: "bass", label: "contrebasse", lines: bass.map((notes) => ({ notes })) },
+    { voice: "lead", label: "saxophone alto", lines: sung.map((notes) => ({ notes })) },
+    { voice: "violin", label: "violon", lines: inFours(violin) },
+    { voice: "piano", label: "piano", lines: inFours(piano) },
+    { voice: "guitar", label: "guitare électrique", lines: inFours(guitar) },
+    ...bandoneon.map((bars, i) => ({ voice: `chord${i + 1}`, label: i ? undefined : "bandonéon", lines: inFours(bars) })),
+    { voice: "percussion", label: "golpe et chicharra", lines: inFours(percussion) },
+  ]
+}
 
 function tango(next, pick) {
   const sharp = next() < 0.55
@@ -154,11 +231,7 @@ function tango(next, pick) {
     bpm: sharp ? pick([120, 126, 132]) : pick([84, 92]),
     bars: 8,
     mark: sharp ? "Nuevo tango, marcato" : "Nuevo tango, cantabile",
-    voices: [
-      { voice: "bass", lines: chords.map((c, i) => ({ notes: i === 7 ? [`${c.fifth}:q`, `${c.root}:q`, "r:h"] : [`${c.root}:q.`, `${c.fifth}:q.`, `${c.root}:q`] })) },
-      { voice: "lead", lines: sung.map((notes) => ({ notes })) },
-      ...chordVoices(chords, (note) => (sharp ? [`${note}:e`, "r:q", `${note}:e`, "r:q", `${note}:e`, "r:e"] : [`${note}:w`])),
-    ],
+    voices: orchestra(chords, sung, sharp, pick),
   }
 }
 if (typeof module !== "undefined") module.exports = { tango }

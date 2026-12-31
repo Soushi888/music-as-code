@@ -23,7 +23,9 @@ Original phrases in the manner of Astor Piazzolla. Nothing of his is quoted.
 - **Cantabile harmony**: the lament bass, falling by half steps from the tonic to the dominant.
 - **Harmonic minor**: the raised seventh over the dominant.
 - **Gestures**: the leaning note that resolves downward, the síncopa (short, long, short), the *arrastre* (the drag into an accent), the closing *chan-chan* on V and i, the leading tone picking up the next phrase.
-- **Instruments**: bandoneón chords in stabs or held, double bass, alto saxophone.
+- **Orchestra**: alto saxophone, violin, piano, electric guitar, double bass and bandoneón, with golpe and chicharra.
+- **Accompaniments**, one per half: marcato (four in the bass under 3+3+2), síncopa, slow milonga.
+- The full sourced reference is in `piazzolla.md`.
 
 ## Not here yet
 

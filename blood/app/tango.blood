@@ -19,7 +19,7 @@ pub fn accented(line: Vec<Blown>, bpm: i64) -> Vec<Blown> {
     out
 }
 
-/// Every event of parts 2 and above on the captured bandoneón: reeds a few cents apart, a
+/// Parts 5 to 7 on the captured bandoneón: reeds a few cents apart, a
 /// bite and a key click on short notes, fingers never quite together, and bellows that
 /// breathe across the bars.
 pub fn bandoneon(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
@@ -30,13 +30,15 @@ pub fn bandoneon(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
     let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
     let count = 0u64
     for e in events {
-        if e.part >= 2 {
+        if e.part >= 5 && e.part <= 7 {
             count += 1u64
-            let onset = seconds(e.onset, bpm) + 0.009 * (e.part - 2).to_f64() + 0.006 * quirk(count * 17)
+            let dragged = (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 16 == 0 && e.onset.to_f64() > 0.0
+            let early: f64 = if dragged { 0.13 } else { 0.0 }
+            let onset = seconds(e.onset, bpm) - early + 0.009 * (e.part - 5).to_f64() + 0.006 * quirk(count * 17)
             let start = (std.num.max(onset, 0.0) * rate).to_u64()
             let length = seconds(e.dur, bpm)
             let short = length < 0.4
-            let frames = ((length + 0.09) * rate).to_u64()
+            let frames = ((length + early + 0.09) * rate).to_u64()
             let hz = midi_hz(e.midi)
             let push = 1.0 + 0.18 * quirk(count / 3u64 * 29 + 1)
             let strong = (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 8 == 0
@@ -44,8 +46,9 @@ pub fn bandoneon(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
             for i in 0..frames {
                 if start + i >= out.len() { break }
                 let t = i.to_f64() / rate
-                let attack = std.num.min(t / (if short { 0.008 } else { 0.06 }), 1.0)
-                let release = if t > length { std.num.max(1.0 - (t - length) / 0.09, 0.0) } else { 1.0 }
+                let drawn = std.num.min(t / 0.13, 1.0)
+                let attack = if dragged { drawn * drawn * drawn } else { std.num.min(t / (if short { 0.008 } else { 0.06 }), 1.0) }
+                let release = if t > length + early { std.num.max(1.0 - (t - length - early) / 0.09, 0.0) } else { 1.0 }
                 let breath = if short {
                     1.0 + 0.5 * std.num.max(1.0 - t / 0.07, 0.0)
                 } else {
@@ -83,6 +86,16 @@ pub fn upright(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
             let frames = ((length + 0.12) * rate).to_u64()
             let hz = midi_hz(e.midi)
             let weight = 1.0 + 0.14 * quirk(count * 31)
+            if (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 16 == 0 && start > (0.2 * rate).to_u64() {
+                let slide = (0.2 * rate).to_u64()
+                let phase = 0.0f64
+                for i in 0..slide {
+                    let part = i.to_f64() / slide.to_f64()
+                    phase += hz * std.f64.pow(2.0, 0.0 - 5.0 * (1.0 - part) / 12.0) / rate
+                    let bowed = std.f64.sin(6.283185307179586 * phase) + 0.5 * std.f64.sin(12.566370614359172 * phase) + 0.25 * std.f64.sin(18.84955592153876 * phase)
+                    out[start - slide + i] += (bowed * part * part * 0.16).to_f32()
+                }
+            }
             for i in 0..frames {
                 if start + i >= out.len() { break }
                 let t = i.to_f64() / rate

@@ -44,8 +44,10 @@ function piece(seed, style = "jazz") {
   const out = writer()
   const { bpm, bars, mark, voices } = STYLES[style](next, (from) => from[Math.floor(next() * from.length)])
   out.code(`tempo(${bpm}) {\n  time(4/4) {\n    key(F minor) {\n      {\n`)
-  voices.forEach(({ voice, lines }, i) => {
+  voices.forEach(({ voice, label, lines }, i) => {
     if (i) out.code("      |\n")
+    // A name for the reader: it shows on the page and is no part of the text played.
+    if (label) out.parts.push({ text: "", label })
     for (const { notes, before, after } of lines) out.line(8, voice, notes, before, after)
   })
   out.code("      }\n    }\n  }\n}")
