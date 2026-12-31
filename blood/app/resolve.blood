@@ -4,10 +4,12 @@ namespace muse
 @derive(Eq, Show)
 pub enum ResolveError { DegreeWithoutKey, DegreeZero }
 
-pub struct Event { onset: rational.Rational, dur: rational.Rational, midi: i32, path: Vec<u64> }
+/// `part` is the branch of the parallel block: 0 bass, 1 the saxophone, 2 and above the
+/// bandoneón.
+pub struct Event { onset: rational.Rational, dur: rational.Rational, midi: i32, part: u64, path: Vec<u64> }
 
 @derive(Copy)
-pub struct Context { tonic: Option<i32> = .None, minor: bool = false, transpose: i32 = 0, diatonic: i32 = 0 }
+pub struct Context { tonic: Option<i32> = .None, minor: bool = false, transpose: i32 = 0, diatonic: i32 = 0, part: u64 = 0 }
 
 pub struct Resolved { events: Vec<Event>, bpm: i64 = 120 }
 
@@ -30,7 +32,7 @@ fn walk(m: Music, onset: rational.Rational, ctx: Context, mut path: Vec<u64>, mu
                 .Chromatic { letter, acc, octave } => 12 * (octave + 1) + letter_pc(letter) + acc
                 .Degree { alter, number, shift } => degree_midi(ctx, number, alter, shift)?
             }
-            out.events.push(Event { onset: onset.clone(), dur: dur.clone(), midi: midi + ctx.transpose, path: path.clone() })
+            out.events.push(Event { onset: onset.clone(), dur: dur.clone(), midi: midi + ctx.transpose, part: ctx.part, path: path.clone() })
         }
         .Rest { .. } => {}
         .Seq { items } => {
@@ -45,7 +47,9 @@ fn walk(m: Music, onset: rational.Rational, ctx: Context, mut path: Vec<u64>, mu
         .Par { items } => {
             for i in 0..items.len() {
                 path.push(i)
-                walk(items[i], onset, ctx, mut path, mut out)?
+                let branch = ctx
+                branch.part = i
+                walk(items[i], onset, branch, mut path, mut out)?
                 path.truncate(path.len() - 1)
             }
         }

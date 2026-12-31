@@ -48,7 +48,8 @@ pub fn muse_render(text: [u8], mut out: [u8]) -> u32 {
     wav.len().to_u32()
 }
 
-/// The same door with the played voices: six dials, then 1 for the simulated reed.
+/// The same door with the played voices: six dials, then 1 for the simulated reed or 2 for
+/// the tango pair, saxophone and bandoneón.
 @export("muse_blow")
 pub fn muse_blow(text: [u8], dials: [u8], mut out: [u8]) -> u32 {
     let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
@@ -62,5 +63,10 @@ pub fn muse_blow(text: [u8], dials: [u8], mut out: [u8]) -> u32 {
 
 fn voice_for(dials: [u8]) -> Voice {
     let tone = Tone.from_dials(dials)
-    if dials.len() > 6u64 && dials[6] == 1u8 { .Reed(tone) } else { .Sax(tone) }
+    let kind = if dials.len() > 6u64 { dials[6] } else { 0u8 }
+    match kind {
+        1u8 => .Reed(tone),
+        2u8 => .Tango(tone),
+        _ => .Sax(tone),
+    }
 }

@@ -26,10 +26,16 @@
   .note.now { background: var(--red); }
   .note.now span { color: white; }
   .bass .pitch { color: #89ddff; }
+  .chord1 .pitch, .chord2 .pitch, .chord3 .pitch { color: #ffcb6b; }
+  #styles button.on { outline: 2px solid var(--red); }
 </style>
 <main>
   <h1>Radio MuseCode</h1>
-  <p>Des phrases de sax qui s'inventent au fur et à mesure, jouées par le moteur écrit en Blood.</p>
+  <p>Des phrases originales qui s'inventent au fur et à mesure, jouées par le moteur écrit en Blood.</p>
+  <div class="bar" id="styles">
+    <button data-style="jazz" class="on">Jazz</button>
+    <button data-style="tango">Nuevo tango</button>
+  </div>
   <div class="bar">
     <button id="play">Écouter</button>
     <button id="skip" disabled>Phrase suivante</button>
@@ -44,12 +50,14 @@
 </main>
 <script>
 // breath, growl, vibrato, brightness, swing, room, voice. Breath and growl stay at zero:
-// they are what crackled.
-const SOUND = [0, 0, 40, 45, 45, 35, 0]
+// they are what crackled. Tango is straight, with more vibrato, and brings the bandoneón.
+const SOUNDS = { jazz: [0, 0, 40, 45, 45, 35, 0], tango: [0, 0, 65, 55, 0, 40, 2] }
+let style = "jazz"
 const $ = (id) => document.getElementById(id)
 let engine, audio, current, next, preparing = false, generation = 0, aired = 0
 
 function render(notation) {
+  const SOUND = SOUNDS[style]
   const input = new TextEncoder().encode(notation + "\n"), size = 16_000_000
   const [from, at, to] = [input.length, SOUND.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
   new Uint8Array(engine.memory.buffer).set(input, from)
@@ -65,15 +73,15 @@ async function prepare() {
   const turn = generation
   try {
     const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ seed: Math.floor(Math.random() * 2 ** 32) }) })
+      body: JSON.stringify({ seed: Math.floor(Math.random() * 2 ** 32), style }) })
     if (!answer.ok) throw new Error(`le serveur répond ${answer.status}`)
-    const { notation, parts, bpm, svg } = await answer.json()
+    const { notation, parts, bpm, bars, svg } = await answer.json()
     const buffer = await audio.decodeAudioData(render(notation).buffer)
     if (turn !== generation) return
     const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
     const node = audio.createBufferSource()
     node.buffer = buffer; node.connect(audio.destination); node.start(at)
-    next = { node, at, parts, bpm, svg, seconds: (16 * 60) / bpm }
+    next = { node, at, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
   } catch (error) {
     $("status").textContent = `La radio s'est tue : ${error.message}`
     await new Promise((done) => setTimeout(done, 3000))
@@ -109,7 +117,7 @@ function tick() {
   const step = Math.floor((heardAt - current.at) / (30 / current.bpm))
   const marks = [...document.querySelectorAll("#sheet a[data-step]")]
   const sounding = Math.max(-1, ...marks.map((a) => +a.dataset.step).filter((s) => s <= step))
-  marks.forEach((a) => a.classList.toggle("now", step < 32 && +a.dataset.step === sounding))
+  marks.forEach((a) => a.classList.toggle("now", step < current.bars * 8 && +a.dataset.step === sounding))
   for (const note of document.querySelectorAll("#text .note")) {
     const from = +note.dataset.at, until = from + +note.dataset.length
     note.classList.toggle("now", step >= from && step < until)
@@ -144,6 +152,13 @@ function skip() {
   show(current)
 }
 
+function choose(name) {
+  const playing = $("play").dataset.on
+  style = name
+  document.querySelectorAll("#styles button").forEach((b) => b.classList.toggle("on", b.dataset.style === name))
+  if (playing) { silence(); listen() }
+}
+
 try { const lag = localStorage.getItem("muse-radio-lag"); if (lag) $("lag").value = lag } catch {}
 $("lagv").textContent = $("lag").value
 ;(async () => {
@@ -151,6 +166,7 @@ $("lagv").textContent = $("lag").value
   engine = (await WebAssembly.instantiate(bytes, {})).instance.exports
   engine.__wasm_call_ctors?.()
   $("play").onclick = listen
+  document.querySelectorAll("#styles button").forEach((b) => (b.onclick = () => choose(b.dataset.style)))
   $("skip").onclick = skip
   $("lag").oninput = () => { $("lagv").textContent = $("lag").value; try { localStorage.setItem("muse-radio-lag", $("lag").value) } catch {} }
   setInterval(tick, 80)

@@ -1,6 +1,6 @@
 /** Serves the practice page and engraves its score: notation from the grid, LilyPond from Blood. */
 const { score, STEPS, ROWS } = require("./score.js")
-const { piece } = require("./piece.js")
+const { piece, STYLES } = require("./piece.js")
 
 const here = import.meta.dir
 const lilypondBin = process.env.LILYPOND ?? `${process.env.HOME}/.cache/musecode/lilypond/bin/lilypond`
@@ -42,8 +42,8 @@ export function tagSteps(svg: string, source: string): string {
 export const engrave = (request: Request_) => engraveNotation(score(request.grid, request.bpm, request.echo))
 
 /** Only for notation this server wrote itself (from a grid or a seed). */
-async function engraveNotation(notation: string): Promise<string> {
-  const source = toLilyPond(notation)
+async function engraveNotation(notation: string, mark = "Swing"): Promise<string> {
+  const source = toLilyPond(notation).replace('"Swing"', JSON.stringify(mark))
   const folder = (await Bun.$`mktemp -d`.text()).trim()
   try {
     await Bun.write(`${folder}/score.ly`, source)
@@ -55,9 +55,9 @@ async function engraveNotation(notation: string): Promise<string> {
   }
 }
 
-export async function engravePiece(seed: number) {
-  const written = piece(seed)
-  return { ...written, svg: await engraveNotation(written.notation) }
+export async function engravePiece(seed: number, style = "jazz") {
+  const written = piece(seed, style)
+  return { ...written, svg: await engraveNotation(written.notation, written.mark) }
 }
 
 if (import.meta.main) {
@@ -77,9 +77,9 @@ if (import.meta.main) {
       }
       if (request.method === "POST" && pathname === "/piece") {
         if (request.headers.get("content-type") !== "application/json") return new Response("json only", { status: 415 })
-        const seed = (await request.json().catch(() => null))?.seed
-        if (!Number.isInteger(seed)) return new Response("not a seed", { status: 400 })
-        return Response.json(await engravePiece(seed))
+        const { seed, style } = (await request.json().catch(() => null)) ?? {}
+        if (!Number.isInteger(seed) || !Object.hasOwn(STYLES, style)) return new Response("not a seed and a style", { status: 400 })
+        return Response.json(await engravePiece(seed, style))
       }
       if (pathname === "/") return new Response(Bun.file(`${here}/radio.built.html`))
       if (pathname === "/exercice") return new Response(Bun.file(`${here}/sax.html`))

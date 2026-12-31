@@ -1,0 +1,52 @@
+/// The two things nuevo tango asks of the renderer: the 3 + 3 + 2 weight on the saxophone,
+/// and a bandoneón under it.
+namespace muse
+
+/// Accents on the first, fourth and seventh eighth of a bar of four; long notes surge.
+pub fn accented(line: Vec<Blown>, bpm: i64) -> Vec<Blown> {
+    let out: Vec<Blown> = []
+    for n in line {
+        let eighth = (n.start * bpm.to_f64() / 30.0 + 0.5).to_i64() % 8
+        let strong = eighth == 0 || eighth == 3 || eighth == 6
+        out.push(Blown {
+            start: n.start
+            seconds: n.seconds
+            midi: n.midi
+            accent: if strong { 1.3 } else { 0.85 }
+            drama: if n.seconds > 1.0 { 1.0 } else { 0.0 }
+        })
+    }
+    out
+}
+
+/// Every event of parts 2 and above on the captured bandoneón: two reeds a few cents apart,
+/// a quick bite, and bellows that keep pushing on a held chord.
+pub fn bandoneon(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let table = captured_bandoneon()
+    let rate = SAMPLE_RATE.to_f64()
+    let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
+    for e in events {
+        if e.part >= 2 {
+            let start = (seconds(e.onset, bpm) * rate).to_u64()
+            let length = seconds(e.dur, bpm)
+            let frames = ((length + 0.08) * rate).to_u64()
+            let hz = midi_hz(e.midi)
+            let levels: [f64; 20] = [0.0; 20]
+            for h in 0..20 { levels[h] = captured_level(table, e.midi, h) }
+            for i in 0..frames {
+                if start + i >= out.len() { break }
+                let t = i.to_f64() / rate
+                let bite = std.num.min(t / 0.012, 1.0)
+                let release = if t > length { std.num.max(1.0 - (t - length) / 0.08, 0.0) } else { 1.0 }
+                let bellows = 0.75 + 0.25 * std.num.min(t / length, 1.0)
+                let sum = 0.0
+                for h in 0..12 {
+                    let turn = 6.283185307179586 * hz * (h + 1).to_f64() * t
+                    sum += levels[h] * (std.f64.sin(turn) + 0.6 * std.f64.sin(turn * 1.0035))
+                }
+                out[start + i] += (sum * bite * release * bellows * 0.1).to_f32()
+            }
+        }
+    }
+    out
+}

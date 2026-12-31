@@ -73,8 +73,11 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.06, 1.0) } else { 1.0 }
             // No two notes are blown alike, and a held note swells a little.
             let swell = 1.0 + 0.06 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
-            wanted = touch * fall * (1.0 + 0.09 * quirk(note * 7 + 1)) * swell
-            let scoop = if slurred { 0.0 } else { std.num.max(1.0 - age / 0.06, 0.0) * 0.35 }
+            let surge = 1.0 + 0.35 * line[note].drama * std.num.min(age / line[note].seconds, 1.0)
+            wanted = touch * fall * (1.0 + 0.09 * quirk(note * 7 + 1)) * swell * surge * line[note].accent
+            // The arrastre: an accented tango note is dragged into from further below.
+            let drag = if line[note].accent > 1.0 { 0.9 } else { 0.35 }
+            let scoop = if slurred { 0.0 } else { std.num.max(1.0 - age / 0.07, 0.0) * drag }
             let cents = 5.0 * quirk(note * 7 + 2)
             let target = midi_hz(line[note].midi) * std.f64.pow(2.0, (cents / 100.0 - scoop) / 12.0)
             hz = if slurred { hz + (target - hz) * 0.008 } else { target }

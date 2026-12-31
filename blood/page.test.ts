@@ -17,6 +17,17 @@ function render(piece: string): Int16Array {
   return new Int16Array(wav.buffer, 44, (length - 44) >> 1)
 }
 
+function blow(piece: string, voice: number): Int16Array {
+  const input = new TextEncoder().encode(piece + "\n"), dials = [0, 0, 50, 50, 0, 40, voice]
+  const [from, at, to] = [input.length, dials.length, 16_000_000].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  new Uint8Array(engine.memory.buffer).set(dials, at)
+  const length = engine.muse_blow(from, input.length, at, dials.length, to, 16_000_000) >>> 0
+  const wav = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(at, dials.length); engine.blood_free(to, 16_000_000)
+  return new Int16Array(wav.buffer, 44, (length - 44) >> 1)
+}
+
 const loudness = (samples: Int16Array) => Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / Math.max(1, samples.length))
 const tune = [7, null, 5, 4, 3, null, 3, null, 5, 4, 3, 1, 0, null, null, null]
 const silent = Array(16).fill(null)
@@ -63,15 +74,39 @@ test("silences are written as long as the metre allows, and the blue note as a f
   expect(written).toEqual(["aes'2", "r2", "R1", "r4", "r8", "d''8", "r2"])
 })
 
-test("the code of a radio phrase says when each note sounds, four bars in both voices", async () => {
-  const phrase = await engravePiece(99)
-  expect(phrase.parts.map((part: { text: string }) => part.text).join("")).toBe(phrase.notation)
-  for (const voice of ["bass", "lead"]) {
-    let clock = 0
-    for (const part of phrase.parts.filter((p: { voice?: string }) => p.voice === voice)) {
-      expect(part.at).toBe(clock)
-      clock += part.length
+for (const style of ["jazz", "tango"]) {
+  test(`${style}: the code says when each note sounds, and every voice fills every bar`, async () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const phrase = await engravePiece(seed, style)
+      expect(phrase.parts.map((part: { text: string }) => part.text).join("")).toBe(phrase.notation)
+      const clock: Record<string, number> = {}
+      for (const part of phrase.parts.filter((p: { voice?: string }) => p.voice)) {
+        expect(part.at).toBe(clock[part.voice] ?? 0)
+        clock[part.voice] = part.at + part.length
+      }
+      expect(new Set(Object.values(clock))).toEqual(new Set([phrase.bars * 8]))
+      expect(phrase.svg).toContain("data-step")
     }
-    expect(clock).toBe(32)
-  }
+  }, 60000)
+}
+
+test("a tango phrase sounds with its bandoneon under the saxophone", async () => {
+  const { notation } = await engravePiece(3, "tango")
+  const tango = blow(notation, 2), alone = blow(notation, 0)
+  expect(loudness(tango)).toBeGreaterThan(100)
+  expect(tango).not.toEqual(alone)
 }, 30000)
+
+test("every phrase resolves: the dominant leans on the step above, the tonic lands on the last downbeat", async () => {
+  for (const style of ["jazz", "tango"]) {
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const { parts, bars } = await engravePiece(seed, style)
+      const sung = parts.filter((part: { voice?: string }) => part.voice === "lead" ).filter((part: { text: string }) => !part.text.startsWith("r"))
+      const home = sung.filter((part: { at: number }) => part.at >= (bars - 1) * 8)
+      const before = sung.filter((part: { at: number }) => part.at < (bars - 1) * 8).at(-1)
+      const degree = (part: { text: string }) => part.text.split(":")[0].replace(",", "")
+      expect(degree(before)).toBe("2")
+      expect(home.slice(0, 2).map(degree)).toContain("1")
+    }
+  }
+}, 90000)

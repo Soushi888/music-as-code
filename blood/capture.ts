@@ -3,21 +3,22 @@
  * each harmonic once the note has settled, and write them as a Blood table.
  */
 const soundfont = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
-const ALTO_SAX = 65
+// General MIDI programs, counted from 0.
+const INSTRUMENTS = { alto: 65, bandoneon: 23 }
 const RATE = 48000
 const HARMONICS = 20
 const NOTES = [53, 60, 65]
 
 /** A one-note standard MIDI file, 96 ticks to the quarter at 60 bpm. */
-function midi(note: number): Uint8Array {
-  const track = [0, 0xff, 0x51, 3, 0x0f, 0x42, 0x40, 0, 0xc0, ALTO_SAX, 0, 0x90, note, 100, 0x81, 0x40, 0x80, note, 0, 0, 0xff, 0x2f, 0]
+function midi(program: number, note: number): Uint8Array {
+  const track = [0, 0xff, 0x51, 3, 0x0f, 0x42, 0x40, 0, 0xc0, program, 0, 0x90, note, 100, 0x81, 0x40, 0x80, note, 0, 0, 0xff, 0x2f, 0]
   return Uint8Array.from([..."MThd"].map((c) => c.charCodeAt(0)).concat([0, 0, 0, 6, 0, 0, 0, 1, 0, 96],
     [..."MTrk"].map((c) => c.charCodeAt(0)), [0, 0, 0, track.length], track))
 }
 
-async function harmonics(note: number): Promise<number[]> {
+async function harmonics(program: number, note: number): Promise<number[]> {
   const folder = (await Bun.$`mktemp -d`.text()).trim()
-  await Bun.write(`${folder}/note.mid`, midi(note))
+  await Bun.write(`${folder}/note.mid`, midi(program, note))
   await Bun.$`fluidsynth -ni -R 0 -C 0 -r ${RATE} -g 0.6 -F ${folder}/note.wav ${soundfont} ${folder}/note.mid`.quiet()
   const pcm = new Int16Array(await Bun.$`ffmpeg -v error -i ${folder}/note.wav -ac 1 -f s16le -`.arrayBuffer())
   await Bun.$`rm -rf ${folder}`
@@ -39,18 +40,25 @@ async function harmonics(note: number): Promise<number[]> {
   return levels.map((v) => v / top)
 }
 
-const tables = await Promise.all(NOTES.map(harmonics))
-const rows = tables.map((t) => `        [${t.map((v) => v.toFixed(3)).join(", ")}]`).join("\n")
-await Bun.write(`${import.meta.dir}/app/captured.blood`, `/// Written by \`capture.ts\` from the alto saxophone of FluidR3 GM: do not edit by hand.
-/// The level of 20 harmonics at F3, C4 and F4.
-namespace muse
-
-pub fn captured_alto() -> [[f64; ${HARMONICS}]; ${NOTES.length}] {
+const captured = await Promise.all(
+  Object.entries(INSTRUMENTS).map(async ([name, program]) => ({ name, tables: await Promise.all(NOTES.map((note) => harmonics(program, note))) })),
+)
+const functions = captured
+  .map(({ name, tables }) => {
+    const rows = tables.map((t) => `        [${t.map((v) => v.toFixed(3)).join(", ")}]`).join("\n")
+    return `pub fn captured_${name}() -> [[f64; ${HARMONICS}]; ${NOTES.length}] {
     [
 ${rows}
     ]
 }
+`
+  })
+  .join("\n")
+await Bun.write(`${import.meta.dir}/app/captured.blood`, `/// Written by \`capture.ts\` from FluidR3 GM: do not edit by hand.
+/// The level of 20 harmonics at F3, C4 and F4.
+namespace muse
 
+${functions}
 /// The harmonic's level at a pitch, between the two captured notes around it.
 fn captured_level(table: [[f64; ${HARMONICS}]; ${NOTES.length}], midi: i32, h: u64) -> f64 {
     let at: [i32; ${NOTES.length}] = [${NOTES.join(", ")}]
@@ -64,4 +72,4 @@ fn captured_level(table: [[f64; ${HARMONICS}]; ${NOTES.length}], midi: i32, h: u
     table[${NOTES.length - 1}][h]
 }
 `)
-console.log(tables.map((t, i) => `${NOTES[i]}: ${t.slice(0, 8).map((v) => v.toFixed(2)).join(" ")}`).join("\n"))
+for (const { name, tables } of captured) console.log(name, tables[1].slice(0, 8).map((v) => v.toFixed(2)).join(" "))

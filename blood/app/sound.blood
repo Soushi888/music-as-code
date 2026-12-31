@@ -4,7 +4,10 @@ namespace muse
 /// Notes from D3 up are the saxophone; the bass lives below.
 const LEAD_FROM: i32 = 50
 
-pub enum Voice { Additive, Sax(Tone), Reed(Tone) }
+pub enum Voice { Additive, Sax(Tone), Reed(Tone), Tango(Tone) }
+
+/// What the saxophone plays: high enough, and not one of the bandoneón's parts.
+pub fn is_lead(e: Event) -> bool { e.midi >= LEAD_FROM && e.part < 2 }
 
 /// Scales a voice so its peak sits at `peak`, whatever the dials did to it.
 fn level(mut samples: Vec<f32>, peak: f32) {
@@ -23,7 +26,7 @@ pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
     let sc = audio.Score.new(audio.Groove.straight(r.bpm.to_f64()), audio.Key.minor(5), end + 1_500_000_000)
     let bass = audio.Rack.warm_analog_sub()
     for e in r.events {
-        if e.midi < LEAD_FROM {
+        if e.midi < LEAD_FROM && e.part < 2 {
             sc.bass_note_ns(bass, ns(e.onset, r.bpm), ns(e.dur, r.bpm), e.midi.to_f32(), 0.8, 0.0)
         }
     }
@@ -31,7 +34,7 @@ pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
     match voice {
         .Additive => {
             for e in r.events {
-                if e.midi >= LEAD_FROM {
+                if is_lead(e) {
                     let note = sax_note(e.midi, seconds(e.dur, r.bpm))
                     let start = (seconds(e.onset, r.bpm) * SAMPLE_RATE.to_f64()).to_u64()
                     add_centred(mut mixed.samples, start, note)
@@ -43,6 +46,15 @@ pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
             let lead = room(sax_phrase(swung(r.events, r.bpm, tone.swing), total, tone), tone.room)
             level(mut lead, 0.40f32)
             add_centred(mut mixed.samples, 0u64, lead)
+        }
+        .Tango(tone) => {
+            let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
+            let lead = room(sax_phrase(accented(swung(r.events, r.bpm, 0.0), r.bpm), total, tone), tone.room)
+            level(mut lead, 0.34f32)
+            add_centred(mut mixed.samples, 0u64, lead)
+            let chords = room(bandoneon(r.events, r.bpm, total), tone.room)
+            level(mut chords, 0.20f32)
+            add_centred(mut mixed.samples, 0u64, chords)
         }
         .Reed(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
