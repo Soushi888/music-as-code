@@ -17,14 +17,19 @@ const HORN_HELD: f64 = 60_000.0
 
 pub fn is_horn(bank: [u8]) -> bool { bank.len() == HORN_BYTES }
 
-/// One recording being read. Only the newest one sings; the others fade where they were.
+/// One recording being read. Only the newest one sings; the others fade where they were, over
+/// `fading` a frame.
 @derive(Copy)
-struct Reader { key: i32 = 49, hz: f64 = 138.6, turn: u64 = 0, from: f64 = 0.0, gain: f64 = 0.0, level: f64 = 0.0, rising: f64 = 0.0 }
+struct Reader { key: i32 = 49, hz: f64 = 138.6, turn: u64 = 0, from: f64 = 0.0, gain: f64 = 0.0, level: f64 = 0.0, rising: f64 = 0.0, fading: f64 = 0.001 }
 
-struct Horn { readers: [Reader; 4], newest: u64 = 0, turn: u64 = 0, note: u64 = 999_999, dark: f64 = 0.0 }
+struct Horn {
+    readers: [Reader; 4], newest: u64 = 0, turn: u64 = 0, note: u64 = 999_999, dark: f64 = 0.0
+    // What a soft breath leaves out, and the mouth's own colour, which is never still.
+    first: f64 = 0.0, second: f64 = 0.0, throat: Formant, teeth: Formant
+}
 
 fn Horn.new(take: u64) -> Horn {
-    Horn { readers: [Reader {}; 4], turn: take }
+    Horn { readers: [Reader {}; 4], turn: take, throat: formant(950.0, 420.0), teeth: formant(2300.0, 900.0) }
 }
 
 fn nearest_key(hz: f64) -> i32 {
@@ -38,7 +43,12 @@ fn Horn.start(mut h: Horn, key: i32, phase: f64, tongued: bool, held: f64, level
     let hz = midi_hz(key)
     let whole = std.f64.floor(phase)
     let skipped = if tongued { 0.0 } else { std.f64.floor(held * hz) }
-    h.newest = (h.newest + 1u64) % 4u64
+    // The quietest of the readers gives its place.
+    let free = (h.newest + 1u64) % 4u64
+    for k in 0..4 {
+        if k != h.newest && h.readers[k].gain < h.readers[free].gain { free = k }
+    }
+    h.newest = free
     h.readers[h.newest] = Reader {
         key, hz, turn: h.turn % 2u64
         from: skipped - whole
@@ -81,18 +91,21 @@ fn recorded(bank: [u8], key: i32, hz: f64, loud: bool, turn: u64, cycles: f64) -
     x * (1.0 - melt) + between(bank, first, at - back) * melt
 }
 
-/// The next sample. `loud` goes from the soft recording to the loud one, `air` weighs what
-/// lies above the first formant, `broken` adds the second tone of a split note.
-fn Horn.step(mut h: Horn, bank: [u8], phase: f64, level: f64, loud: f64, air: f64, broken: f64) -> f64 {
+/// How the breath colours the reed: `loud` goes from the soft recording to the loud one,
+/// `air` weighs what lies above the first formant, `broken` adds the second tone of a split
+/// note, `soft` closes the reed on the upper harmonics, `throat` and `teeth` lean on a band.
+@derive(Copy)
+struct Colour { loud: f64, air: f64, broken: f64, soft: f64, throat: f64, teeth: f64 }
+
+/// The next sample.
+fn Horn.step(mut h: Horn, bank: [u8], phase: f64, hz: f64, level: f64, c: Colour) -> f64 {
+    let loud = c.loud
+    let broken = c.broken
     let sum = 0.0
     for k in 0..4 {
         let r = h.readers[k]
-        if k == h.newest {
-            h.readers[k].level = level
-            h.readers[k].gain = std.num.min(r.gain + r.rising, 1.0)
-        } else {
-            h.readers[k].gain = std.num.max(r.gain - 1.0 / 1050.0, 0.0)
-        }
+        if k == h.newest || r.fading < 0.0005 { h.readers[k].level = level }
+        h.readers[k].gain = if k == h.newest { std.num.min(r.gain + r.rising, 1.0) } else { std.num.max(r.gain - r.fading, 0.0) }
         let weight = h.readers[k].gain * h.readers[k].level
         if weight > 0.00001 {
             let cycles = phase + r.from
@@ -107,11 +120,18 @@ fn Horn.step(mut h: Horn, bank: [u8], phase: f64, level: f64, loud: f64, air: f6
         }
     }
     h.dark += (sum - h.dark) * 0.145
-    h.dark + (sum - h.dark) * air
+    let blown = h.dark + (sum - h.dark) * c.air
+    // Two gentle slopes that follow the note, about three harmonics up.
+    let slope = std.num.min(18.8 * hz / SAMPLE_RATE.to_f64(), 0.8)
+    h.first += (blown - h.first) * slope
+    h.second += (h.first - h.second) * slope
+    let sung = blown + (h.second - blown) * c.soft
+    sung + c.throat * h.throat.step(sung) + c.teeth * h.teeth.step(sung)
 }
 
-/// Follows the phrase: a new note starts a recording, and a pitch that travels (a fall, a
-/// scoop, a glissando) passes from one recorded note to the next, as fingers do.
+/// Follows the phrase: a new note starts a recording. A pitch that travels (a fall, a scoop, a
+/// glissando) stretches the one that sounds, which slides without a seam; only a long way off
+/// does another recording take over, slowly.
 fn Horn.follow(mut h: Horn, note: u64, key: i32, hz: f64, phase: f64, tongued: bool, held: f64, level: f64) {
     let far = hz / h.readers[h.newest].hz
     if note != h.note {
@@ -120,9 +140,13 @@ fn Horn.follow(mut h: Horn, note: u64, key: i32, hz: f64, phase: f64, tongued: b
         let away = hz / midi_hz(key)
         let start = if away > 1.0718 || away < 0.933 { nearest_key(hz) } else { std.num.max(std.num.min(key, HORN_HIGH), HORN_LOW) }
         h.start(start, phase, tongued, held, level)
-    } else if h.readers[h.newest].gain >= 1.0 && (far > 1.0718 || far < 0.933) {
+    } else if h.readers[h.newest].gain >= 1.0 && (far > 1.36 || far < 0.66) {
         let next = nearest_key(hz)
-        if next != h.readers[h.newest].key { h.start(next, phase, false, held, level) }
+        if next != h.readers[h.newest].key {
+            let before = h.newest
+            h.start(next, phase, false, held, level)
+            h.readers[before].fading = 1.0 / 4000.0
+            h.readers[h.newest].rising = 1.0 / 4000.0
+        }
     }
 }
-

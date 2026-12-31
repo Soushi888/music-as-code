@@ -83,6 +83,8 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
     let drifting = 0.0
     let leaning = 0.0
     let mood = 0.0
+    let mouth = 0.0
+    let mouthing = 0.0
     for i in 0..frames {
         let t = i.to_f64() / rate
         while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
@@ -116,6 +118,15 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
             let surge = 1.0 + 0.35 * line[note].drama * std.num.min(age / line[note].seconds, 1.0)
             dynamic = arc * ghost * line[note].accent * line[note].level * (1.0 + 0.1 * quirk(own + 1))
             wanted = touch * fall * dynamic * swell * surge
+            if real && tongued {
+                // Softly the reed takes its time to speak, longer up high; loud, the tongue
+                // lets go of a pressure already built, and the note starts above where it stays.
+                let soft = std.num.min(std.num.max((0.7 - dynamic) / 0.35, 0.0), 1.0)
+                let high = std.num.min(std.num.max((line[note].midi - 62).to_f64() / 14.0, 0.0), 1.0)
+                let speaking = std.num.min(0.2 * soft * high, 0.3 * line[note].seconds)
+                if speaking > 0.004 { wanted *= std.num.min(0.12 + 0.88 * age / speaking, 1.0) }
+                wanted *= 1.0 + 0.45 * (1.0 - soft) * std.f64.exp(0.0 - age / 0.05)
+            }
             // sforzando-piano: struck hard, then held back and let grow.
             if has(how, 8u64) { wanted *= if age < 0.09 { 1.7 } else { 0.35 + 0.65 * through * through } }
             if has(how, 9u64) { wanted *= 0.25 + 1.35 * through }
@@ -176,7 +187,9 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
         if i % 4800 == 0 { drifting = 0.0022 * quirk(i + salt) }
         // Nor is the air: the tone opens and closes a little, several times in a held note.
         if i % 9600 == 0 { leaning = quirk(i * 3 + salt) }
+        if i % 7200 == 0 { mouthing = quirk(i * 5 + salt + 11) }
         mood += (leaning - mood) * 0.0004
+        mouth += (mouthing - mouth) * 0.0003
         drift += (drifting - drift) * 0.0006
         // The vibrato quickens as the note goes on, and moves the loudness too.
         // Measured on tenor and alto players: their vibrato sits near 4 to 5 a second.
@@ -208,7 +221,12 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
             if has(how, 7u64) { shine *= 0.4 }
             if swallowed { shine *= 0.3 }
             let broken: f64 = if has(how, 14u64) { 0.6 } else { 0.0 }
-            sum = horn.step(bank, phase, level, loud, shine, broken)
+            // Past the last recorded note the highest one is stretched, and its brilliance held back.
+            if line[note].midi > 80 { shine *= std.f64.pow(0.9, (line[note].midi - 80).to_f64()) }
+            // The mouth wanders once the note is placed, not while it speaks.
+            let settled = std.num.min(std.num.max((age - 0.12) / 0.4, 0.0), 1.0)
+            let soft = 0.85 * std.num.min(std.num.max((0.85 - open) / 0.5, 0.0), 1.0)
+            sum = horn.step(bank, phase, hz, level, Colour { loud, air: shine, broken, soft, throat: 0.17 * mouth * settled, teeth: (0.4 * mood - 0.2 * mouth) * settled })
         } else { for h in 0..20 {
             now[h] += (levels[h] * (1.0 - bite) + start_of[h] * bite - now[h]) * 0.004
             sum += now[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
