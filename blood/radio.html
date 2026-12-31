@@ -55,10 +55,12 @@
   <pre id="text" aria-label="Le texte MuseCode de la phrase"></pre>
   <details>
     <summary>Calage de l'image</summary>
-    <label>Recaler l'image sur le son <input id="lag" type="range" min="0" max="1000" step="20" value="600"> <output id="lagv">600</output> ms</label>
+    <p>L'image suit d'elle-même l'horloge de la sortie audio. <span id="device"></span></p>
+    <label>Retouche, si un casque ment sur son délai <input id="lag" type="range" min="-500" max="800" step="10" value="0"> <output id="lagv">0</output> ms</label>
   </details>
 </main>
 <script>
+__CLOCK__
 // breath, growl, vibrato, brightness, swing, room, voice. Breath and growl stay at zero:
 // they are what crackled. Tango is straight, with more vibrato, and brings the bandoneón.
 const SOUNDS = { jazz: [0, 0, 40, 45, 45, 35, 0], tango: [0, 0, 65, 55, 0, 40, 2] }
@@ -133,6 +135,7 @@ function show(phrase) {
   if (phrase.view !== view) engrave(phrase)
   seats(phrase); roll(phrase)
   $("text").innerHTML = phrase.parts.map(colored).join("")
+  collect()
   $("status").textContent = `Phrase ${++aired}, ${phrase.bpm} à la noire`
   $("skip").disabled = false
 }
@@ -182,32 +185,52 @@ async function engrave(phrase) {
     body: JSON.stringify({ seed: phrase.seed, style: phrase.style, view: wanted }) })
   if (!answer.ok || wanted !== view) return
   Object.assign(phrase, { svg: (await answer.json()).svg, view: wanted })
-  if (phrase === current) $("sheet").innerHTML = phrase.svg
+  if (phrase === current) { $("sheet").innerHTML = phrase.svg; collect() }
 }
 
 function watch(seat) {
   view = seat
   if (!current) return
-  seats(current); roll(current); engrave(current)
+  seats(current); roll(current); collect(); engrave(current)
 }
 
-function tick() {
+// Scheduling runs on a timer, so the music goes on in a hidden tab. Painting runs on the
+// screen's own frames, from the audio clock.
+const heardNow = () => heard(audio, performance.now()) - $("lag").value / 1000
+
+function conduct() {
   if (!audio || !$("play").dataset.on) return
-  const heardAt = audio.currentTime - $("lag").value / 1000
-  if (next && (!current || heardAt >= next.at)) { current = next; next = undefined; show(current) }
+  if (next && (!current || heardNow() >= next.at)) { current = next; next = undefined; show(current) }
   if (!next && !preparing) prepare()
-  if (!current) return
-  const step = Math.floor((heardAt - current.at) / (30 / current.bpm))
-  const inside = (element, from) => step >= from && step < from + +element.dataset.length
-  for (const mark of document.querySelectorAll("#sheet a[data-step]")) mark.classList.toggle("now", inside(mark, +mark.dataset.step))
-  for (const hit of document.querySelectorAll("#roll .hit")) hit.classList.toggle("now", inside(hit, +hit.dataset.at))
-  const x = $("roll").xOf?.(Math.max(0, Math.min(current.bars * 8, (heardAt - current.at) / (30 / current.bpm))))
+  const ms = Math.round((audio.outputLatency || audio.baseLatency || 0) * 1000)
+  $("device").textContent = ms ? `Délai annoncé par la sortie : ${ms} ms.` : ""
+}
+
+// What can light up, collected once per drawing, and which of it is lit.
+let marks
+const collect = () => (marks = { step: undefined, all: [
+  ...[...document.querySelectorAll("#sheet a[data-step]")].map((e) => [e, +e.dataset.step, +e.dataset.length]),
+  ...[...document.querySelectorAll("#roll .hit, #text .note")].map((e) => [e, +e.dataset.at, +e.dataset.length]),
+] })
+
+function paint() {
+  if (!current || !marks) return
+  const seconds = heardNow() - current.at
+  const late = ((SOUNDS[current.style][4] / 100) * 30) / current.bpm / 3
+  const step = stepAt(seconds, current.bpm, late)
+  const x = $("roll").xOf?.(Math.max(0, Math.min(current.bars * 8, seconds / (30 / current.bpm))))
   if (x) { $("head")?.setAttribute("x1", x); $("head")?.setAttribute("x2", x) }
-  for (const note of document.querySelectorAll("#text .note")) {
-    const from = +note.dataset.at, until = from + +note.dataset.length
-    note.classList.toggle("now", step >= from && step < until)
-    note.classList.toggle("done", step >= until)
+  if (step === marks.step) return
+  marks.step = step
+  for (const [element, from, length] of marks.all) {
+    element.classList.toggle("now", step >= from && step < from + length)
+    element.classList.toggle("done", step >= from + length)
   }
+}
+
+function frame() {
+  if ($("play").dataset.on) paint()
+  requestAnimationFrame(frame)
 }
 
 function silence() {
@@ -244,7 +267,7 @@ function choose(name) {
   if (playing) { silence(); listen() }
 }
 
-try { const lag = localStorage.getItem("muse-radio-lag"); if (lag) $("lag").value = lag } catch {}
+try { const lag = localStorage.getItem("muse-radio-offset"); if (lag) $("lag").value = lag } catch {}
 $("lagv").textContent = $("lag").value
 ;(async () => {
   const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
@@ -254,8 +277,9 @@ $("lagv").textContent = $("lag").value
   $("play").onclick = listen
   document.querySelectorAll("#styles button").forEach((b) => (b.onclick = () => choose(b.dataset.style)))
   $("skip").onclick = skip
-  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; try { localStorage.setItem("muse-radio-lag", $("lag").value) } catch {} }
-  setInterval(tick, 80)
+  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; try { localStorage.setItem("muse-radio-offset", $("lag").value) } catch {} }
+  setInterval(conduct, 80)
+  requestAnimationFrame(frame)
 })()
 </script>
 </html>
