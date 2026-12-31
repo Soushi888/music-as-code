@@ -62,7 +62,7 @@ for (let turn = 0; ; turn++) {
     if (!wav.length) throw new Error("nothing rendered")
     await Bun.write(file, wav)
     console.log(notation)
-    await Bun.$`pw-play --volume 0.55 ${file}`
+    await Bun.$`paplay --volume=52000 ${file}`
   } catch (error) {
     console.log("radio waits:", String(error).slice(0, 120))
     await Bun.sleep(3000)

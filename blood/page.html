@@ -32,6 +32,8 @@
   <div class="bar">
     <button class="go" id="play">Jouer</button>
     <button class="go alt" id="new">Nouvelle phrase</button>
+    <button class="go alt" id="radio">Radio</button>
+    <strong id="onair"></strong>
     <label><input id="count" type="checkbox" checked> Décompte</label>
     <label>Tempo <input id="bpm" type="range" min="60" max="160" value="96"> <output id="bpmv">96</output></label>
     <label><input id="echo" type="checkbox"> À toi : deux mesures de basse seule</label>
@@ -61,14 +63,18 @@ const enc = new TextEncoder(), dec = new TextDecoder()
 let engine, audio, source, startedAt = 0, loopLength = 0, pending, engraving
 let playing = 0
 
+async function fetchScore(notes, signal) {
+  const answer = await fetch("/score", { method: "POST", headers: { "content-type": "application/json" }, signal,
+    body: JSON.stringify({ grid: notes, bpm: +$("bpm").value, echo: $("echo").checked }) })
+  if (!answer.ok) throw new Error(answer.status)
+  return answer.text()
+}
+
 async function engrave() {
   engraving?.abort()
   engraving = new AbortController()
   try {
-    const answer = await fetch("/score", { method: "POST", headers: { "content-type": "application/json" }, signal: engraving.signal,
-      body: JSON.stringify({ grid, bpm: +$("bpm").value, echo: $("echo").checked }) })
-    if (!answer.ok) throw new Error(answer.status)
-    $("sheet").innerHTML = await answer.text()
+    $("sheet").innerHTML = await fetchScore(grid, engraving.signal)
   } catch (error) {
     if (error.name !== "AbortError") $("sheet").textContent = "La partition a besoin du serveur : bun serve.ts, puis http://127.0.0.1:4407/"
   }
@@ -99,13 +105,22 @@ function countIn(beat) {
 }
 
 
-// Steps and leaps inside the eight notes, with room to breathe at the end.
+// A question in the first bar; the answer is the same shape a step or two away, or a new one.
+function invent() {
+  const walk = (from) => Array.from({ length: 8 }, (_, i) => {
+    from = Math.max(0, Math.min(7, from + [-2, -1, -1, 1, 1, 2][Math.floor(Math.random() * 6)]))
+    return i % 2 && Math.random() < 0.3 ? null : from
+  })
+  const question = walk(3 + Math.floor(Math.random() * 4))
+  const shift = [-2, -1, 1, 2][Math.floor(Math.random() * 4)]
+  const answer = Math.random() < 0.6
+    ? question.map((n) => (n === null ? null : Math.max(0, Math.min(7, n + shift))))
+    : walk(question.find((n) => n !== null) ?? 7)
+  return [...question, ...answer.slice(0, 6), null, null]
+}
+
 function phrase() {
-  let note = 7
-  for (let i = 0; i < 16; i++) {
-    note = Math.max(0, Math.min(7, note + [-2, -1, -1, 1, 1, 2][Math.floor(Math.random() * 6)]))
-    grid[i] = i >= 14 || (i % 2 && Math.random() < 0.3) ? null : note
-  }
+  grid.splice(0, 16, ...invent())
   cells(); changed()
 }
 
@@ -148,9 +163,9 @@ function instrument(saved) {
 }
 
 // The reed takes the dials as a second input; the old voice takes the notation alone.
-function sound() {
-  if ($("voice").value === "add") return call("muse_render", text(), 16_000_000)
-  const input = enc.encode(text() + "\n"), knobs = Uint8Array.from([...dials(), $("voice").value === "reed" ? 1 : 0]), size = 16_000_000
+function sound(notes = grid) {
+  if ($("voice").value === "add") return call("muse_render", text(notes), 16_000_000)
+  const input = enc.encode(text(notes) + "\n"), knobs = Uint8Array.from([...dials(), $("voice").value === "reed" ? 1 : 0]), size = 16_000_000
   const [from, at, to] = [input.length, knobs.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
   new Uint8Array(engine.memory.buffer).set(input, from)
   new Uint8Array(engine.memory.buffer).set(knobs, at)
@@ -179,36 +194,87 @@ function draw() {
   cells()
 }
 
-const text = () => score(grid, +$("bpm").value, $("echo").checked)
+const text = (notes = grid) => score(notes, +$("bpm").value, $("echo").checked)
+
+// The loop is one pass of the render; what rings past its end is folded back onto its start.
+async function looped(notes) {
+  const wav = sound(notes)
+  if (!wav.length) throw new Error("Le moteur n'a rien rendu.")
+  const rendered = await audio.decodeAudioData(wav.buffer)
+  const seconds = (($("echo").checked ? 16 : 8) * 60) / +$("bpm").value
+  const frames = Math.round(seconds * rendered.sampleRate)
+  const loop = audio.createBuffer(rendered.numberOfChannels, frames, rendered.sampleRate)
+  for (let c = 0; c < rendered.numberOfChannels; c++) {
+    const from = rendered.getChannelData(c), to = loop.getChannelData(c)
+    for (let i = 0; i < from.length; i++) to[i % frames] += from[i]
+  }
+  return loop
+}
+
+function playingAt(buffer, at) {
+  const node = audio.createBufferSource()
+  node.buffer = buffer; node.loop = true; node.connect(audio.destination); node.start(at)
+  return node
+}
 
 async function start(fresh) {
   const turn = ++playing
-  const wav = sound()
-  if (!wav.length) { $("status").textContent = "Le moteur n'a rien rendu."; return }
   const first = !audio
   audio ??= new AudioContext()
   await audio.resume()
   if (first) hum()
-  const rendered = await audio.decodeAudioData(wav.buffer)
-  loopLength = (($("echo").checked ? 16 : 8) * 60) / +$("bpm").value
-  const frames = Math.round(loopLength * rendered.sampleRate)
-  const loop = audio.createBuffer(rendered.numberOfChannels, frames, rendered.sampleRate)
-  for (let c = 0; c < rendered.numberOfChannels; c++) {
-    const from = rendered.getChannelData(c), to = loop.getChannelData(c)
-    // the tail that rings past the loop end is folded back onto its start
-    for (let i = 0; i < from.length; i++) to[i % frames] += from[i]
-  }
+  const loop = await looped(grid)
   if (turn !== playing) return
-  source?.stop()
-  source = audio.createBufferSource()
+  source?.stop(); upcoming?.node.stop(); upcoming = undefined
   const wait = fresh && $("count").checked ? countIn(60 / +$("bpm").value) : 0
-  source.buffer = loop; source.loop = true; source.connect(audio.destination); source.start(audio.currentTime + wait)
+  loopLength = loop.duration
   startedAt = audio.currentTime + wait
+  source = playingAt(loop, startedAt)
   $("play").textContent = "Arrêter"
   $("status").textContent = `Boucle de ${loopLength.toFixed(1)} s.`
 }
 
-function stop() { playing++; source?.stop(); source = undefined; $("play").textContent = "Jouer"; $("status").textContent = "" }
+// Radio: each phrase is heard twice. The next one is rendered and engraved during the
+// second pass, then takes over on the bar line.
+let radio = false, upcoming, preparing = false, aired = 0
+
+async function prepare() {
+  preparing = true
+  const turn = playing, notes = invent()
+  try {
+    const buffer = await looped(notes)
+    const sheet = await fetchScore(notes).catch(() => undefined)
+    if (turn !== playing || !radio) return
+    let at = startedAt + 2 * loopLength
+    while (at < audio.currentTime + 0.05) at += loopLength
+    source.stop(at)
+    upcoming = { notes, sheet, at, node: playingAt(buffer, at), seconds: buffer.duration }
+  } finally { preparing = false }
+}
+
+function tune() {
+  if (!radio || !source) return
+  if (upcoming && audio.currentTime - lag() >= upcoming.at) {
+    grid.splice(0, 16, ...upcoming.notes)
+    source = upcoming.node; startedAt = upcoming.at; loopLength = upcoming.seconds
+    if (upcoming.sheet) $("sheet").innerHTML = upcoming.sheet
+    upcoming = undefined
+    cells(); $("text").textContent = text(); remember()
+    $("onair").textContent = `À l'antenne : phrase ${++aired}`
+  }
+  if (!upcoming && !preparing && audio.currentTime > startedAt + loopLength) prepare()
+}
+
+function toggleRadio() {
+  if (radio) return stop()
+  stop()
+  radio = true; aired = 1
+  $("radio").textContent = "Couper la radio"
+  $("onair").textContent = "À l'antenne : phrase 1"
+  start(true)
+}
+
+function stop() { playing++; radio = false; upcoming?.node.stop(); upcoming = undefined; $("radio").textContent = "Radio"; $("onair").textContent = ""; source?.stop(); source = undefined; $("play").textContent = "Jouer"; $("status").textContent = "" }
 
 function changed() {
   $("bpmv").textContent = $("bpm").value
@@ -239,6 +305,9 @@ $("lagv").textContent = $("lag").value
   instrument(saved); draw(); changed()
   $("play").onclick = () => (source ? stop() : start(true))
   $("new").onclick = phrase
+  $("radio").onclick = toggleRadio
+  // A timer, not the animation frame: the radio keeps going in a hidden tab.
+  setInterval(tune, 200)
   $("bpm").oninput = changed
   $("echo").onchange = changed
   $("lag").oninput = () => { $("lagv").textContent = $("lag").value; remember() }
