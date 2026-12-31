@@ -21,11 +21,15 @@ pub struct Blown { start: f64, seconds: f64, midi: i32, accent: f64 = 1.0, drama
 pub fn swung(events: Vec<Event>, bpm: i64, swing: f64) -> Vec<Blown> {
     let line: Vec<Blown> = []
     let late = swing * 30.0 / bpm.to_f64() / 3.0
+    let count = 0u64
     for e in events {
         if is_lead(e) {
+            count += 1u64
             let beat = e.onset.to_f64()
             let off = (beat * 2.0).to_i64() % 2 == 1
-            let start = seconds(e.onset, bpm)
+            // Nobody is a clock: a little early or late, and long notes sit back.
+            let lean = if count > 1u64 { 0.012 * quirk(count * 13 + e.midi.to_u64()) + (if seconds(e.dur, bpm) > 0.5 { 0.018 } else { 0.0 }) } else { 0.0 }
+            let start = seconds(e.onset, bpm) + lean
             let length = seconds(e.dur, bpm)
             line.push(Blown {
                 start: if off { start + late } else { start }

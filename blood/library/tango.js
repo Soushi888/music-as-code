@@ -48,8 +48,18 @@ const RITMICO = [
   ["r:e", "n:q", "n:e", "n:q", "n:q"],
   ["n:e", "n:q", "n:e", "n:h"],
   ["n:q.", "n:e", "n:e", "n:e", "n:q"],
+  ["r:e", "n:e", "n:e", "n:q.", "n:q"],
+  ["n:e", "n:e", "r:e", "n:e", "r:e", "n:e", "n:q"],
+  ["n:h", "r:e", "n:e", "n:e", "n:e"],
+  ["r:q", "n:e", "n:q", "n:e", "n:q"],
+  ["n:q", "n:e", "n:e", "n:e", "n:e", "n:q"],
 ]
-const CANTABILE = [["n:h.", "n:q"], ["n:q", "n:h."], ["n:h", "n:q.", "n:e"], ["n:q.", "n:e", "n:h"]]
+const CANTABILE = [
+  ["n:h.", "n:q"], ["n:q", "n:h."], ["n:h", "n:q.", "n:e"], ["n:q.", "n:e", "n:h"], ["r:e", "n:e", "n:q", "n:h"],
+  ["n:h", "r:e", "n:e", "n:e", "n:e"], ["n:q.", "n:q.", "n:q"], ["r:q", "n:q", "n:h"], ["n:w"],
+]
+// What the last bar does after landing, each a different call to the next phrase.
+const PICKUPS = [["5,:e", "#7,:e"], ["r:e", "5,:e"], ["#7,:q"], ["r:q"], ["3:e", "2:e"], ["4:e", "#7,:e"], ["5:e", "3:e"]]
 
 function melody(cells, chords, pick) {
   // Every phrase starts on the tonic: the pickup before it leads there.
@@ -75,7 +85,10 @@ function melody(cells, chords, pick) {
 
 // The sung line is planned before it is written: an arch over the eight bars, one chord
 // tone a bar, never the same twice running.
-const ARCHES = [[7, 8, 9, 10, 11, 9, 8, 7], [7, 8, 7, 9, 10, 11, 9, 7], [7, 5, 7, 9, 11, 10, 8, 7]]
+const ARCHES = [
+  [7, 8, 9, 10, 11, 9, 8, 7], [7, 8, 7, 9, 10, 11, 9, 7], [7, 5, 7, 9, 11, 10, 8, 7],
+  [9, 7, 5, 4, 6, 8, 9, 7], [4, 5, 7, 9, 11, 9, 8, 7], [11, 10, 9, 8, 6, 5, 8, 7],
+]
 
 function singing(cells, chords, pick) {
   const arch = pick(ARCHES)
@@ -98,12 +111,16 @@ function singing(cells, chords, pick) {
   })
 }
 
-// The cadence: the dominant bar ends a step above the tonic, the last bar lands on the
-// downbeat, and a pickup leans into the next phrase's first note.
-function cadence(sung, sharp) {
+// The cadence: the dominant bar ends a step from the tonic, the last bar lands on the
+// downbeat, and something different each time calls the next phrase.
+function cadence(sung, sharp, pick) {
   const last = sung[6].findLastIndex((note) => !note.startsWith("r"))
-  sung[6][last] = `2:${sung[6][last].split(":")[1]}`
-  sung[7] = sharp ? ["2:q", "1:q", "r:q", "5,:e", "#7,:e"] : ["1:h.", "5,:e", "#7,:e"]
+  sung[6][last] = `${pick(["2", "2", "#7,"])}:${sung[6][last].split(":")[1]}`
+  const call = pick(PICKUPS)
+  const taken = call.reduce((sum, note) => sum + (note.endsWith(":q") ? 2 : 1), 0)
+  // Land on 1 (marked phrases strike it twice), then breathe until the pickup.
+  if (sharp) sung[7] = ["2:q", "1:q", ...(taken === 2 ? ["r:q"] : ["r:q", "r:e"]), ...call]
+  else sung[7] = [taken === 2 ? "1:h." : "1:q.", ...(taken === 2 ? [] : ["r:q", "r:e"]), ...call]
   return sung
 }
 
@@ -117,12 +134,22 @@ function tango(next, pick) {
   const sharp = next() < 0.55
   const chords = sharp ? CIRCLE : LAMENT
   // One rhythm and one shape, carried down the harmony: that is the sequence.
-  const shape = () => ({ cells: pick(sharp ? RITMICO : CANTABILE), contour: [0, pick([1, -1, 2]), pick([-1, 1, -2]), pick([1, 2, -1]), pick([-2, 1, -1])] })
+  const move = () => pick([-3, -2, -1, 1, 2, 3])
+  const shape = () => ({ cells: pick(sharp ? RITMICO : CANTABILE), contour: [0, move(), move(), move(), move()] })
   const first = shape()
   const second = shape()
   const ending = { cells: sharp ? ["n:q", "n:q", "r:h"] : ["n:w"], contour: [0, -3] }
-  const plan = [first, first, first, first, second, second, sharp ? { ...first, cells: RITMICO[0] } : second, ending]
-  const sung = cadence(sharp ? melody(plan, chords, pick) : singing(plan, chords, pick), sharp)
+  const third = shape()
+  // Three ways to build eight bars out of those ideas.
+  const plan = [
+    ...pick([
+      [first, first, first, first, second, second, third],
+      [first, second, first, second, third, third, first],
+      [first, first, second, third, first, first, second],
+    ]),
+    ending,
+  ]
+  const sung = cadence(sharp ? melody(plan, chords, pick) : singing(plan, chords, pick), sharp, pick)
   return {
     bpm: sharp ? pick([120, 126, 132]) : pick([84, 92]),
     bars: 8,

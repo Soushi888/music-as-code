@@ -105,8 +105,23 @@ test("every phrase resolves: the dominant leans on the step above, the tonic lan
       const home = sung.filter((part: { at: number }) => part.at >= (bars - 1) * 8)
       const before = sung.filter((part: { at: number }) => part.at < (bars - 1) * 8).at(-1)
       const degree = (part: { text: string }) => part.text.split(":")[0].replace(",", "")
-      expect(degree(before)).toBe("2")
+      expect(["2", "#7", "7"]).toContain(degree(before))
       expect(home.slice(0, 2).map(degree)).toContain("1")
     }
   }
 }, 90000)
+
+const { piece } = require("./piece.js")
+
+test("phrases do not repeat themselves: rhythms and endings vary from seed to seed", () => {
+  for (const style of ["jazz", "tango"]) {
+    const sung = Array.from({ length: 30 }, (_, seed) => {
+      const { parts, bars } = piece(seed + 100, style)
+      return parts.filter((part: { voice?: string }) => part.voice === "lead").map((part: { at: number; text: string }) => ({ ...part, last: part.at >= (bars - 1) * 8 }))
+    })
+    const rhythms = new Set(sung.map((notes) => notes.map((n: { text: string }) => n.text.split(":")[1]).join(" ")))
+    const endings = new Set(sung.map((notes) => notes.filter((n: { last: boolean }) => n.last).map((n: { text: string }) => n.text).join(" ")))
+    expect(rhythms.size).toBeGreaterThanOrEqual(24)
+    expect(endings.size).toBeGreaterThanOrEqual(6)
+  }
+})

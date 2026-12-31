@@ -37,22 +37,35 @@ pub fn sax_note(midi: i32, seconds: f64) -> Vec<f32> {
     out
 }
 
-/// The captured alto, played as a phrase: its harmonics open with the attack, and the line
-/// carries into a slur, swings and growls.
+/// The captured alto, played as a phrase by someone: the line swells towards its middle and
+/// the tone opens as it gets louder, a note starts with the captured attack, some are
+/// leaned into from the step above, some ghosted, a last note may fall away.
 pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
     let table = captured_alto()
+    let bitten = captured_alto_attack()
+    let at = alto_notes()
     let levels: [f64; 20] = [0.0; 20]
+    let start_of: [f64; 20] = [0.0; 20]
     let loaded = 0
     let rate = SAMPLE_RATE.to_f64()
     let frames = (total * rate).to_u64()
     let out: Vec<f32> = []
+    // A different phrase is played differently: every choice below hangs on its notes.
+    let salt = 1u64
+    let finish = 0.001
+    for n in line {
+        salt = (salt * 31 + n.midi.to_u64() + (n.seconds * 1000.0).to_u64()) % 100000
+        finish = std.num.max(finish, n.start + n.seconds)
+    }
+    let ornaments = line.len() > 2
     let note = 0u64
-    let hz = 0.0
+    let hz = 0.0f64
     let level = 0.0
     let open = 0.0
     let phase = 0.0
+    let shake = 0.0
     let noise = 7u64
-    let tilt = 0.82 + 0.36 * tone.bright
+    let tilt = 0.86 + 0.28 * tone.bright
     // Breath is air through a mouthpiece: a band around 2 kHz, never a full hiss.
     let air = formant(1900.0, 1300.0)
     let chiff = formant(1200.0, 700.0)
@@ -64,43 +77,61 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
         let playing = line.len() > 0 && t >= line[note].start && t < line[note].start + line[note].seconds
         let age = if playing { t - line[note].start } else { 0.0 }
+        let own = salt + note * 7
         let wanted = 0.0
+        let bite = 0.0
+        let dynamic = 0.8
         if playing {
-            let slurred = note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.01
-            let tongued = !slurred || (note % 2 == 0)
-            let touch = if tongued { 0.35 + 0.65 * std.num.min(age / 0.03, 1.0) } else { 1.0 }
-            let last = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.01
-            let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.06, 1.0) } else { 1.0 }
-            // No two notes are blown alike, and a held note swells a little.
-            let swell = 1.0 + 0.06 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
+            let touching = note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.03
+            let tongued = !touching || quirk(own + 5) > 0.25
+            let touch = if tongued { 0.25 + 0.75 * std.num.min(age / 0.028, 1.0) } else { 1.0 }
+            let last = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.03
+            let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.09, 1.0) } else { 1.0 }
+            // The arc of the phrase, then the note's own weight.
+            let arc = 0.68 + 0.42 * std.f64.sin(3.141592653589793 * std.num.min(t / finish, 1.0))
+            let ghost = if ornaments && line[note].seconds < 0.34 && quirk(own + 6) < -0.45 { 0.6 } else { 1.0 }
+            let swell = 1.0 + 0.14 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
             let surge = 1.0 + 0.35 * line[note].drama * std.num.min(age / line[note].seconds, 1.0)
-            wanted = touch * fall * (1.0 + 0.09 * quirk(note * 7 + 1)) * swell * surge * line[note].accent
+            dynamic = arc * ghost * line[note].accent * (1.0 + 0.1 * quirk(own + 1))
+            wanted = touch * fall * dynamic * swell * surge
+            bite = if tongued { std.num.max(1.0 - age / 0.11, 0.0) } else { 0.0 }
             // The arrastre: an accented tango note is dragged into from further below.
-            let drag = if line[note].accent > 1.0 { 0.9 } else { 0.35 }
-            let scoop = if slurred { 0.0 } else { std.num.max(1.0 - age / 0.07, 0.0) * drag }
-            let cents = 5.0 * quirk(note * 7 + 2)
-            let target = midi_hz(line[note].midi) * std.f64.pow(2.0, (cents / 100.0 - scoop) / 12.0)
-            hz = if slurred { hz + (target - hz) * 0.008 } else { target }
+            let drag = if line[note].accent > 1.0 { 0.9 } else { 0.45 }
+            let scoop = if touching { 0.0 } else { std.num.max(1.0 - age / 0.09, 0.0) * drag }
+            // An appoggiatura: now and then the note is leaned into from a tone above.
+            let grace = if ornaments && line[note].seconds > 0.5 && age < 0.085 && quirk(own + 7) > 0.45 { 2 } else { 0 }
+            // A fall: the last note before a breath sometimes drops away.
+            let dying = line[note].start + line[note].seconds - t
+            let drop = if ornaments && last && line[note].seconds > 0.6 && quirk(own + 8) > 0.3 { std.num.max(1.0 - dying / 0.16, 0.0) * 1.8 } else { 0.0 }
+            let cents = 3.0 * quirk(own + 2)
+            let target = midi_hz(line[note].midi + grace) * std.f64.pow(2.0, (cents / 100.0 - scoop - drop) / 12.0)
+            let glide: f64 = if tongued { 0.01 } else { 0.003 }
+            hz = if hz == 0.0 || !touching { target } else { hz + (target - hz) * glide }
         }
-        level += (wanted - level) * (if wanted > level { 0.004 * (1.0 + 0.4 * quirk(note * 7 + 3)) } else { 0.002 })
-        // The high harmonics arrive a little after the note: the reed takes time to open.
+        level += (wanted - level) * (if wanted > level { 0.0035 * (1.0 + 0.5 * quirk(own + 3)) } else { 0.0014 })
+        // Louder is brighter, and the reed takes a moment to open.
         open += (wanted - open) * 0.0012
-        let late = std.num.min(std.num.max((age - 0.18) / 0.25, 0.0), 1.0)
-        let depth = 0.015 * tone.vibrato * late
+        let late = std.num.min(std.num.max((age - 0.22) / 0.45, 0.0), 1.0)
+        let depth = 0.017 * tone.vibrato * late * (1.0 + 0.3 * quirk(own + 9))
         // The lip is never still: a new small target ten times a second, reached slowly.
-        if i % 4800 == 0 { drifting = 0.0018 * quirk(i + 11) }
+        if i % 4800 == 0 { drifting = 0.0022 * quirk(i + salt) }
         drift += (drifting - drift) * 0.0006
-        let rate_of_vibrato = 5.2 + 0.35 * quirk(note * 7 + 4)
-        phase += hz * (1.0 + drift + depth * std.f64.sin(6.283185307179586 * rate_of_vibrato * t)) / rate
+        // The vibrato quickens as the note goes on, and moves the loudness too.
+        shake += (4.4 + 1.3 * late + 0.3 * quirk(own + 4)) / rate
+        let wave = std.f64.sin(6.283185307179586 * shake)
+        phase += hz * (1.0 + drift + depth * wave) / rate
         if playing && line[note].midi != loaded {
             loaded = line[note].midi
-            for h in 0..20 { levels[h] = captured_level(table, loaded, h) }
+            for h in 0..20 {
+                levels[h] = captured_level(table, at, loaded, h)
+                start_of[h] = captured_level(bitten, at, loaded, h)
+            }
         }
         let sum = 0.0
-        let shade = tilt * (0.7 + 0.3 * open)
+        let shade = tilt * (0.55 + 0.4 * std.num.min(open, 1.3) + 0.06 * wave * late)
         let weight = 1.0
         for h in 0..20 {
-            now[h] += (levels[h] - now[h]) * 0.004
+            now[h] += (levels[h] * (1.0 - bite) + start_of[h] * bite - now[h]) * 0.004
             sum += now[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
             weight *= shade
         }
@@ -110,7 +141,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         // A puff of air starts a tongued note and dies in a few hundredths of a second.
         let puff = if playing { std.num.max(1.0 - age / 0.045, 0.0) } else { 0.0 }
         let breathing = (air.step(hiss) * 0.06 + chiff.step(hiss) * puff * 0.3) * tone.breath
-        out.push(((sum * 0.11 * rasp + breathing) * level).to_f32())
+        out.push(((sum * 0.11 * rasp * (1.0 + 0.09 * wave * late) + breathing) * level).to_f32())
     }
     out
 }

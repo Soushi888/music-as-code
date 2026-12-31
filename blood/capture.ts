@@ -1,13 +1,17 @@
 /**
- * Capture an instrument: play single notes of a General MIDI soundfont, measure the level of
- * each harmonic once the note has settled, and write them as a Blood table.
+ * Capture instruments: play single notes of a General MIDI soundfont, measure the level of
+ * each harmonic during the attack and once the note has settled, and write Blood tables.
  */
 const soundfont = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
-// General MIDI programs, counted from 0.
-const INSTRUMENTS = { alto: 65, bandoneon: 23 }
 const RATE = 48000
 const HARMONICS = 20
-const NOTES = [53, 60, 65]
+
+// General MIDI programs counted from 0; where each is measured, in seconds.
+const INSTRUMENTS = {
+  alto: { program: 65, notes: [53, 58, 63, 68, 72], attack: [0, 0.09], sustain: [0.5, 1.3] },
+  bandoneon: { program: 23, notes: [52, 57, 62, 67, 72], attack: [0, 0.09], sustain: [0.5, 1.3] },
+  bass: { program: 32, notes: [31, 34, 38, 41, 45], attack: [0, 0.09], sustain: [0.15, 0.7] },
+}
 
 /** A one-note standard MIDI file, 96 ticks to the quarter at 60 bpm. */
 function midi(program: number, note: number): Uint8Array {
@@ -16,13 +20,7 @@ function midi(program: number, note: number): Uint8Array {
     [..."MTrk"].map((c) => c.charCodeAt(0)), [0, 0, 0, track.length], track))
 }
 
-async function harmonics(program: number, note: number): Promise<number[]> {
-  const folder = (await Bun.$`mktemp -d`.text()).trim()
-  await Bun.write(`${folder}/note.mid`, midi(program, note))
-  await Bun.$`fluidsynth -ni -R 0 -C 0 -r ${RATE} -g 0.6 -F ${folder}/note.wav ${soundfont} ${folder}/note.mid`.quiet()
-  const pcm = new Int16Array(await Bun.$`ffmpeg -v error -i ${folder}/note.wav -ac 1 -f s16le -`.arrayBuffer())
-  await Bun.$`rm -rf ${folder}`
-  const window = pcm.slice(RATE * 0.5, RATE * 1.3)
+function harmonics(window: Int16Array, note: number): number[] {
   const amplitude = (hz: number) => {
     let real = 0, imaginary = 0
     for (let i = 0; i < window.length; i++) {
@@ -33,43 +31,50 @@ async function harmonics(program: number, note: number): Promise<number[]> {
     return Math.hypot(real, imaginary)
   }
   // A sample is rarely exactly in tune: each harmonic is sought a little around its place.
-  const near = (hz: number) => Math.max(...Array.from({ length: 41 }, (_, i) => amplitude(hz * (1 + (i - 20) * 0.0007))))
+  const near = (hz: number) => Math.max(...Array.from({ length: 29 }, (_, i) => amplitude(hz * (1 + (i - 14) * 0.001))))
   const base = 440 * 2 ** ((note - 69) / 12)
   const levels = Array.from({ length: HARMONICS }, (_, h) => (base * (h + 1) < RATE / 2 ? near(base * (h + 1)) : 0))
-  const top = Math.max(...levels)
+  const top = Math.max(...levels) || 1
   return levels.map((v) => v / top)
 }
 
-const captured = await Promise.all(
-  Object.entries(INSTRUMENTS).map(async ([name, program]) => ({ name, tables: await Promise.all(NOTES.map((note) => harmonics(program, note))) })),
-)
-const functions = captured
-  .map(({ name, tables }) => {
-    const rows = tables.map((t) => `        [${t.map((v) => v.toFixed(3)).join(", ")}]`).join("\n")
-    return `pub fn captured_${name}() -> [[f64; ${HARMONICS}]; ${NOTES.length}] {
+async function captured(program: number, note: number, windows: number[][]): Promise<number[][]> {
+  const folder = (await Bun.$`mktemp -d`.text()).trim()
+  await Bun.write(`${folder}/note.mid`, midi(program, note))
+  await Bun.$`fluidsynth -ni -R 0 -C 0 -r ${RATE} -g 0.6 -F ${folder}/note.wav ${soundfont} ${folder}/note.mid`.quiet()
+  const pcm = new Int16Array(await Bun.$`ffmpeg -v error -i ${folder}/note.wav -ac 1 -f s16le -`.arrayBuffer())
+  await Bun.$`rm -rf ${folder}`
+  return windows.map(([from, to]) => harmonics(pcm.slice(RATE * from, RATE * to), note))
+}
+
+const rows = (tables: number[][]) => tables.map((t) => `        [${t.map((v) => v.toFixed(3)).join(", ")}]`).join("\n")
+const table = (name: string, tables: number[][]) => `pub fn captured_${name}() -> [[f64; ${HARMONICS}]; 5] {
     [
-${rows}
+${rows(tables)}
     ]
 }
 `
-  })
-  .join("\n")
+const functions: string[] = []
+for (const [name, { program, notes, attack, sustain }] of Object.entries(INSTRUMENTS)) {
+  const measured = await Promise.all(notes.map((note) => captured(program, note, [attack, sustain])))
+  functions.push(`pub fn ${name}_notes() -> [i32; 5] { [${notes.join(", ")}] }\n`)
+  functions.push(table(`${name}_attack`, measured.map((m) => m[0])), table(name, measured.map((m) => m[1])))
+  console.log(name, measured[2][1].slice(0, 8).map((v) => v.toFixed(2)).join(" "))
+}
 await Bun.write(`${import.meta.dir}/app/captured.blood`, `/// Written by \`capture.ts\` from FluidR3 GM: do not edit by hand.
-/// The level of 20 harmonics at F3, C4 and F4.
+/// The level of 20 harmonics at five pitches, in the attack and in the held note.
 namespace muse
 
-${functions}
+${functions.join("\n")}
 /// The harmonic's level at a pitch, between the two captured notes around it.
-fn captured_level(table: [[f64; ${HARMONICS}]; ${NOTES.length}], midi: i32, h: u64) -> f64 {
-    let at: [i32; ${NOTES.length}] = [${NOTES.join(", ")}]
+fn captured_level(table: [[f64; ${HARMONICS}]; 5], at: [i32; 5], midi: i32, h: u64) -> f64 {
     if midi <= at[0] { return table[0][h] }
-    for i in 1..${NOTES.length} {
+    for i in 1..5 {
         if midi <= at[i] {
             let part = (midi - at[i - 1]).to_f64() / (at[i] - at[i - 1]).to_f64()
             return table[i - 1][h] * (1.0 - part) + table[i][h] * part
         }
     }
-    table[${NOTES.length - 1}][h]
+    table[4][h]
 }
 `)
-for (const { name, tables } of captured) console.log(name, tables[1].slice(0, 8).map((v) => v.toFixed(2)).join(" "))
