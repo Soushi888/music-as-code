@@ -52,6 +52,7 @@ fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
             let pitches = ""
             let count = 0u64
             let length = 1i64
+            let how = 0u64
             for e in events {
                 if sits(e, seat) && e.onset == onset {
                     let name = reads(e.midi, seat)
@@ -60,6 +61,7 @@ fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
                     pitches.push(name)
                     count += 1u64
                     length = (e.dur.to_f64() * 2.0).to_i64()
+                    how = e.how
                 }
             }
             let token = ""
@@ -78,6 +80,7 @@ fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
                 token.push(">")
                 token.push(written(length))
             }
+            token.push(engraved(how))
             busy = step + length
             out.push("    $token % step $step for $length\n")
         }
@@ -140,7 +143,7 @@ pub fn muse_events(text: [u8], mut out: [u8]) -> u32 {
     for e in r.events {
         let from = (e.onset.to_f64() * 2.0).to_i64()
         let length = (e.dur.to_f64() * 2.0).to_i64()
-        let seat = if e.part >= 5 && e.part <= 7 { 5u64 } else { e.part }
+        let seat = if is_lead(e) { 1u64 } else if e.part >= 5 && e.part <= 7 { 5u64 } else { e.part }
         lines.push("$from $length ${e.midi} $seat\n")
     }
     put(lines, mut out)

@@ -68,7 +68,7 @@ pub fn lilypond(m: Music) -> str fails { ResolveError } {
                 if is_lead(e) && e.onset == onset {
                     let length = (e.dur.to_f64() * 2.0).to_i64()
                     busy = step + length
-                    line = "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}${written(length)} % step $step\n"
+                    line = "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}${written(length)}${engraved(e.how)} % step $step\n"
                 }
             }
             out.push(line)

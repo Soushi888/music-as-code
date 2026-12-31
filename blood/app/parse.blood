@@ -162,7 +162,14 @@ fn Parser.element(mut p: Parser) -> Music fails { ParseError } {
     }
     let pitch = p.pitch()?
     p.eat(':', "':' then a duration")?
-    .Note { pitch, dur: p.dur()? }
+    let note: Music = .Note { pitch, dur: p.dur()? }
+    let how = 0u64
+    while p.peek() == '!' {
+        p.pos += 1
+        let .Some(bit) = gesture_named(p.word()) else { fail p.error("a way of playing: scoop, growl, fall...") }
+        if (how / bit) % 2u64 == 0u64 { how += bit }
+    }
+    if how == 0u64 { note } else { .Modify { control: Control.Play { how }, body: note } }
 }
 
 /// A one-element sequence is the element itself: the parser never builds `Seq([x])`.

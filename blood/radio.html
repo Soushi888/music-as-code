@@ -35,6 +35,10 @@
   #seats { margin: 0 0 12px; gap: 8px; }
   #seats button { padding: 6px 14px; font-size: 15px; border-bottom: 3px solid var(--seat); }
   #seats button.on { background: #4a3f44; }
+  textarea { width: 100%; box-sizing: border-box; background: #1d191b; color: var(--ink); border: 1px solid var(--cell); border-radius: 10px;
+             padding: 14px; font: 16px/1.7 ui-monospace, "JetBrains Mono", monospace; }
+  input[type=number] { width: 80px; background: var(--cell); color: var(--ink); border: 0; border-radius: 6px; padding: 6px; }
+  .way { color: #ffcb6b; }
   #styles button.on { outline: 2px solid var(--red); }
 </style>
 <main>
@@ -43,6 +47,19 @@
   <div class="bar" id="styles">
     <button data-style="jazz" class="on">Jazz</button>
     <button data-style="tango">Nuevo tango</button>
+    <button data-style="labo">Laboratoire du sax</button>
+  </div>
+  <section id="lab" hidden>
+    <div class="bar" id="moods"></div>
+    <textarea id="phrase" rows="6" spellcheck="false" aria-label="Ta phrase MuseCode"></textarea>
+    <p>Après une note : !scoop !fall !doit !bend !gliss !growl !flutter !subtone !sfp !swell !ghost !vib !straight !slap !split !slur.
+      Ctrl+Entrée pour l'entendre tout de suite.</p>
+    <label>Noires à la minute <input id="bpm" type="number" min="40" max="220" value="88"></label>
+    <button id="now">Jouer ma phrase</button>
+  </section>
+  <div class="bar">
+    <label>Fantaisie du musicien <input id="fancy" type="range" min="0" max="100" step="5" value="50"> <output id="fancyv">50</output></label>
+    <label>Prise <input id="take" type="number" min="0" max="255" value="0"></label>
   </div>
   <div class="bar">
     <button id="play">Écouter</button>
@@ -61,9 +78,10 @@
 </main>
 <script>
 __CLOCK__
+__MOODS__
 // breath, growl, vibrato, brightness, swing, room, voice. Breath and growl stay at zero:
 // they are what crackled. Tango is straight, with more vibrato, and brings the bandoneón.
-const SOUNDS = { jazz: [0, 0, 40, 45, 45, 35, 0], tango: [0, 0, 65, 55, 0, 40, 2] }
+const SOUNDS = { jazz: [0, 0, 40, 45, 45, 35, 0], tango: [0, 0, 65, 55, 0, 40, 2], labo: [0, 0, 70, 55, 0, 40, 0] }
 let style = "jazz"
 const $ = (id) => document.getElementById(id)
 let audio, current, next, preparing = false, generation = 0, aired = 0
@@ -74,7 +92,7 @@ const waiting = new Map()
 function render(notation) {
   return new Promise((done) => {
     waiting.set(++asked, done)
-    worker.postMessage({ id: asked, notation, sound: SOUNDS[style] })
+    worker.postMessage({ id: asked, notation, sound: [...SOUNDS[style], +$("fancy").value, +$("take").value] })
   })
 }
 
@@ -100,16 +118,16 @@ async function prepare() {
   preparing = true
   const turn = generation, seed = Math.floor(Math.random() * 2 ** 32)
   try {
-    const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ seed, style, view }) })
-    if (!answer.ok) throw new Error(`le serveur répond ${answer.status}`)
+    const answer = await fetch(style === "labo" ? "/mine" : "/piece", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(style === "labo" ? { phrase: $("phrase").value, bpm: +$("bpm").value, view } : { seed, style, view }) })
+    if (!answer.ok) throw new Error(answer.status === 400 ? "je ne comprends pas cette phrase" : `le serveur répond ${answer.status}`)
     const { notation, parts, bpm, bars, svg, events } = await answer.json()
     const buffer = await audio.decodeAudioData((await render(notation)).buffer)
     if (turn !== generation) return
     const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
     const node = audio.createBufferSource()
     node.buffer = buffer; node.connect(audio.destination); node.start(at)
-    next = { node, at, seed, style, view, events, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
+    next = { node, at, seed, style, view, phrase: $("phrase").value, events, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
   } catch (error) {
     $("status").textContent = `La radio s'est tue : ${error.message}`
     await new Promise((done) => setTimeout(done, 3000))
@@ -122,9 +140,10 @@ const span = (kind, text) => `<span class="${kind}">${text}</span>`
 function colored(part) {
   if (part.label) return span("label", `# ${part.label}\n`)
   if (part.voice) {
-    const [pitch, length] = part.text.split(":")
+    const [pitch, rest] = part.text.split(":")
+    const [length, ...ways] = rest.split("!")
     const kind = `note ${part.voice}${pitch === "r" ? " rest" : ""}`
-    return `<span class="${kind}" data-at="${part.at}" data-length="${part.length}">${span("pitch", pitch)}:${span("length", length)}</span>`
+    return `<span class="${kind}" data-at="${part.at}" data-length="${part.length}">${span("pitch", pitch)}:${span("length", length)}${ways.map((way) => span("way", `!${way}`)).join("")}</span>`
   }
   return part.text.replace(/(tempo|time|key|transpose_diatonic)|(F minor)|(-?\d+)/g,
     (found, word, key) => span(word ? "word" : key ? "key" : "number", found))
@@ -181,8 +200,8 @@ function roll(phrase) {
 /** The score of the phrase for the chosen seat, asked again from its seed. */
 async function engrave(phrase) {
   const wanted = view
-  const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ seed: phrase.seed, style: phrase.style, view: wanted }) })
+  const answer = await fetch(phrase.style === "labo" ? "/mine" : "/piece", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(phrase.style === "labo" ? { phrase: phrase.phrase, bpm: phrase.bpm, view: wanted } : { seed: phrase.seed, style: phrase.style, view: wanted }) })
   if (!answer.ok || wanted !== view) return
   Object.assign(phrase, { svg: (await answer.json()).svg, view: wanted })
   if (phrase === current) { $("sheet").innerHTML = phrase.svg; collect() }
@@ -263,6 +282,7 @@ function skip() {
 function choose(name) {
   const playing = $("play").dataset.on
   style = name
+  $("lab").hidden = name !== "labo"
   document.querySelectorAll("#styles button").forEach((b) => b.classList.toggle("on", b.dataset.style === name))
   if (playing) { silence(); listen() }
 }
@@ -277,6 +297,21 @@ $("lagv").textContent = $("lag").value
   $("play").onclick = listen
   document.querySelectorAll("#styles button").forEach((b) => (b.onclick = () => choose(b.dataset.style)))
   $("skip").onclick = skip
+  const keep = (id, key) => {
+    try { const saved = localStorage.getItem(key); if (saved) $(id).value = saved } catch {}
+    $(id).addEventListener("input", () => { try { localStorage.setItem(key, $(id).value) } catch {} })
+  }
+  $("phrase").value = MOODS["Il pleure"]
+  keep("phrase", "muse-radio-phrase"); keep("bpm", "muse-radio-bpm"); keep("fancy", "muse-radio-fancy"); keep("take", "muse-radio-take")
+  $("fancyv").textContent = $("fancy").value
+  $("fancy").addEventListener("input", () => ($("fancyv").textContent = $("fancy").value))
+  const again = () => { silence(); listen() }
+  $("moods").innerHTML = Object.keys(MOODS).map((name) => `<button>${name}</button>`).join("")
+  document.querySelectorAll("#moods button").forEach((b) => (b.onclick = () => {
+    $("phrase").value = MOODS[b.textContent]; $("phrase").dispatchEvent(new Event("input")); again()
+  }))
+  $("now").onclick = again
+  $("phrase").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); again() } }
   $("lag").oninput = () => { $("lagv").textContent = $("lag").value; try { localStorage.setItem("muse-radio-offset", $("lag").value) } catch {} }
   setInterval(conduct, 80)
   requestAnimationFrame(frame)

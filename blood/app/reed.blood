@@ -5,17 +5,21 @@ namespace muse
 
 /// Each dial runs from 0 to 100.
 @derive(Copy)
-pub struct Tone { breath: f64, growl: f64, vibrato: f64, bright: f64, swing: f64, room: f64 }
+pub struct Tone { breath: f64, growl: f64, vibrato: f64, bright: f64, swing: f64, room: f64, fancy: f64 = 0.5, take: u64 = 0 }
 
 pub fn Tone.from_dials(dials: [u8]) -> Tone {
     let at: [f64; 6] = [0.3, 0.0, 0.4, 0.5, 0.4, 0.3]
     for i in 0..std.num.min(dials.len(), 6u64) { at[i] = std.num.min(dials[i], 100u8).to_u64().to_f64() / 100.0 }
-    Tone { breath: at[0], growl: at[1], vibrato: at[2], bright: at[3], swing: at[4], room: at[5] }
+    // How much the player adds that nobody wrote, and which take this is: the same take
+    // is always played the same way.
+    let fancy = if dials.len() > 7u64 { std.num.min(dials[7], 100u8).to_u64().to_f64() / 100.0 } else { 0.5 }
+    let take = if dials.len() > 8u64 { dials[8].to_u64() } else { 0u64 }
+    Tone { breath: at[0], growl: at[1], vibrato: at[2], bright: at[3], swing: at[4], room: at[5], fancy, take }
 }
 
 /// Start and length in seconds.
 @derive(Copy)
-pub struct Blown { start: f64, seconds: f64, midi: i32, accent: f64 = 1.0, drama: f64 = 0.0 }
+pub struct Blown { start: f64, seconds: f64, midi: i32, accent: f64 = 1.0, drama: f64 = 0.0, how: u64 = 0 }
 
 /// Swing delays each off-beat eighth and shortens it by as much.
 pub fn swung(events: Vec<Event>, bpm: i64, swing: f64) -> Vec<Blown> {
@@ -35,6 +39,7 @@ pub fn swung(events: Vec<Event>, bpm: i64, swing: f64) -> Vec<Blown> {
                 start: if off { start + late } else { start }
                 seconds: if off { length - late } else { length + late }
                 midi: e.midi
+                how: e.how
             })
         }
     }

@@ -68,6 +68,27 @@ async function engraveNotation(notation: string, mark = "Swing", view?: number):
   }
 }
 
+/** A phrase someone typed. Only what the MuseCode parser accepts goes further: the score is
+    written from the parsed notes, never from the text. */
+export async function engraveOwn(phrase: string, bpm: number, view = 255) {
+  const notation = `tempo(${bpm}) {\n  time(4/4) {\n    key(F minor) {\n${phrase}\n    }\n  }\n}`
+  const notes = events(notation).filter((note) => note.length === 4)
+  const end = Math.max(0, ...notes.map(([from, length]) => from + length))
+  if (!notes.length || end > 400) return null
+  const parts: { text: string; voice?: string; at?: number; length?: number }[] = []
+  const lengths: Record<string, number> = { e: 1, q: 2, "q.": 3, h: 4, "h.": 6, w: 8 }
+  let at = 0
+  for (const text of phrase.split(/(\s+)/)) {
+    const length = lengths[text.split("!")[0].split(":")[1]]
+    if (length === undefined) parts.push({ text })
+    else {
+      parts.push({ text, voice: "sax", at, length })
+      at += length
+    }
+  }
+  return { notation, parts, bpm, bars: Math.ceil(end / 8), events: notes, view, svg: await engraveNotation(notation, "Laboratoire", view) }
+}
+
 export async function engravePiece(seed: number, style = "jazz", view = 255) {
   const written = piece(seed, style)
   return { ...written, events: events(written.notation), view, svg: await engraveNotation(written.notation, written.mark, view) }
@@ -87,6 +108,12 @@ if (import.meta.main) {
         const body = await request.json().catch(() => null)
         if (!isGridRequest(body)) return new Response("not a grid", { status: 400 })
         return new Response(await engrave(body), { headers: { "content-type": "image/svg+xml" } })
+      }
+      if (request.method === "POST" && pathname === "/mine") {
+        const { phrase, bpm, view = 255 } = (await request.json().catch(() => null)) ?? {}
+        const sound = typeof phrase === "string" && phrase.length <= 2000 && Number.isInteger(bpm) && bpm >= 40 && bpm <= 220
+        const own = sound && SEATS.includes(view) ? await engraveOwn(phrase, bpm, view) : null
+        return own ? Response.json(own) : new Response("not a phrase", { status: 400 })
       }
       if (request.method === "POST" && pathname === "/piece") {
         if (request.headers.get("content-type") !== "application/json") return new Response("json only", { status: 415 })

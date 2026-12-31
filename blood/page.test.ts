@@ -1,3 +1,5 @@
+import { engraveOwn } from "./serve.ts"
+import { MOODS } from "./moods.js"
 import { expect, test } from "bun:test"
 const { score } = require("./score.js")
 
@@ -133,3 +135,13 @@ test("the score holds the whole band, or one chair of it", async () => {
   expect(notes(all.svg)).toBeGreaterThan(5 * notes(violin.svg))
   expect(new Set(all.events.map((event: number[]) => event[3]))).toEqual(new Set([0, 1, 2, 3, 4, 5, 8]))
 }, 60000)
+
+test("a typed phrase is scored and every mood is understood", async () => {
+  for (const [name, phrase] of Object.entries(MOODS)) {
+    const own = await engraveOwn(phrase, 88)
+    expect(own, name).not.toBeNull()
+    expect(own!.events.length, name).toBeGreaterThan(8)
+  }
+  expect(await engraveOwn("5:h!yodel", 88)).toBeNull()
+  expect((await engraveOwn("5:h!growl r:h", 88))!.svg).toContain("growl")
+}, 120000)

@@ -43,6 +43,17 @@ fn show_control(c: Control) -> str {
         .Time { num, den } => "time($num/$den)"
         .Transpose { n } => "transpose($n)"
         .Diatonic { n } => "transpose_diatonic($n)"
+        .Play { how } => {
+            let names = gestures()
+            let s = ""
+            for i in 0..16 {
+                if has(how, i) {
+                    s.push("!")
+                    s.push(names[i].clone())
+                }
+            }
+            s
+        }
     }
 }
 
@@ -72,6 +83,10 @@ fn show_into(mut out: str, m: Music, nested: bool) {
                 show_into(mut out, items[i], false)
             }
             out.push(" }")
+        }
+        .Modify { control: .Play { how }, body } => {
+            show_into(mut out, body, true)
+            out.push(show_control(Control.Play { how }))
         }
         .Modify { control, body } => {
             out.push(show_control(control))
