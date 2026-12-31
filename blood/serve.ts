@@ -6,7 +6,7 @@ const lilypondBin = process.env.LILYPOND ?? `${process.env.HOME}/.cache/musecode
 const engine = (await WebAssembly.instantiate(await Bun.file(`${here}/muse.wasm`).arrayBuffer(), {})).instance.exports as any
 engine.__wasm_call_ctors?.()
 
-function toLilyPond(notation: string): string {
+export function toLilyPond(notation: string): string {
   const input = new TextEncoder().encode(notation + "\n")
   const size = 100_000
   const from = engine.blood_alloc(input.length, 16) >>> 0
