@@ -1,5 +1,6 @@
 /** Serves the practice page and engraves its score: notation from the grid, LilyPond from Blood. */
 const { score, STEPS, ROWS } = require("./score.js")
+const { piece } = require("./piece.js")
 
 const here = import.meta.dir
 const lilypondBin = process.env.LILYPOND ?? `${process.env.HOME}/.cache/musecode/lilypond/bin/lilypond`
@@ -38,8 +39,11 @@ export function tagSteps(svg: string, source: string): string {
   })
 }
 
-export async function engrave(request: Request_): Promise<string> {
-  const source = toLilyPond(score(request.grid, request.bpm, request.echo))
+export const engrave = (request: Request_) => engraveNotation(score(request.grid, request.bpm, request.echo))
+
+/** Only for notation this server wrote itself (from a grid or a seed). */
+async function engraveNotation(notation: string): Promise<string> {
+  const source = toLilyPond(notation)
   const folder = (await Bun.$`mktemp -d`.text()).trim()
   try {
     await Bun.write(`${folder}/score.ly`, source)
@@ -49,6 +53,11 @@ export async function engrave(request: Request_): Promise<string> {
   } finally {
     await Bun.$`rm -rf ${folder}`
   }
+}
+
+export async function engravePiece(seed: number) {
+  const { notation, bpm } = piece(seed)
+  return { notation, bpm, svg: await engraveNotation(notation) }
 }
 
 if (import.meta.main) {
@@ -66,7 +75,14 @@ if (import.meta.main) {
         if (!isGridRequest(body)) return new Response("not a grid", { status: 400 })
         return new Response(await engrave(body), { headers: { "content-type": "image/svg+xml" } })
       }
-      if (pathname === "/") return new Response(Bun.file(`${here}/sax.html`))
+      if (request.method === "POST" && pathname === "/piece") {
+        if (request.headers.get("content-type") !== "application/json") return new Response("json only", { status: 415 })
+        const seed = (await request.json().catch(() => null))?.seed
+        if (!Number.isInteger(seed)) return new Response("not a seed", { status: 400 })
+        return Response.json(await engravePiece(seed))
+      }
+      if (pathname === "/") return new Response(Bun.file(`${here}/radio.built.html`))
+      if (pathname === "/exercice") return new Response(Bun.file(`${here}/sax.html`))
       return new Response("not found", { status: 404 })
     },
   })

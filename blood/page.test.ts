@@ -44,3 +44,21 @@ test("the engraved score links every sounding eighth to its step", async () => {
   const steps = new Set([...svg.matchAll(/data-step="(\d+)"/g)].map((m) => Number(m[1])))
   for (const [step, note] of tune.entries()) if (note !== null) expect(steps.has(step)).toBe(true)
 }, 30000)
+
+const { engravePiece } = await import("./serve.ts")
+
+test("a radio phrase sounds, and every sounding note is written on the staff with a step", async () => {
+  const phrase = await engravePiece(1234)
+  const steps = [...phrase.svg.matchAll(/data-step="(\d+)"/g)].map((m: RegExpMatchArray) => Number(m[1]))
+  expect(loudness(render(phrase.notation))).toBeGreaterThan(100)
+  expect(Math.max(...steps)).toBeGreaterThanOrEqual(24)
+  expect(Math.max(...steps)).toBeLessThan(32)
+}, 30000)
+
+const { toLilyPond } = await import("./serve.ts")
+
+test("silences are written as long as the metre allows, and the blue note as a flat fifth", () => {
+  const source: string = toLilyPond("tempo(90) { time(4/4) { key(F minor) { b5,:h r:h r:w r:q r:e 1:e r:h } } }")
+  const written = source.split("\n").filter((line) => line.includes("% step")).map((line) => line.trim().split(" ")[0])
+  expect(written).toEqual(["aes'2", "r2", "R1", "r4", "r8", "d''8", "r2"])
+})

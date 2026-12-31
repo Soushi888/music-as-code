@@ -106,7 +106,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
         // A puff of air starts a tongued note and dies in a few hundredths of a second.
         let puff = if playing { std.num.max(1.0 - age / 0.045, 0.0) } else { 0.0 }
-        let breathing = air.step(hiss) * (0.004 + 0.06 * tone.breath) + chiff.step(hiss) * puff * 0.09
+        let breathing = (air.step(hiss) * 0.06 + chiff.step(hiss) * puff * 0.3) * tone.breath
         out.push(((sum * 0.11 * rasp + breathing) * level).to_f32())
     }
     out

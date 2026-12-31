@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radio MuseCode</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%23dc1f3a'/></svg>">
+<style>
+  :root { color-scheme: dark; --ink: #f2ede6; --bg: #141113; --cell: #2a2427; --red: #dc1f3a; }
+  body { margin: 0; padding: 32px 24px; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: auto; }
+  h1 { margin: 0 0 4px; }
+  .bar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 20px 0; }
+  button { background: var(--cell); color: var(--ink); border: 0; border-radius: 8px; padding: 12px 24px; font-size: 17px; cursor: pointer; }
+  #play { background: var(--red); color: white; font-size: 20px; padding: 16px 40px; }
+  button:disabled { opacity: .4; cursor: default; }
+  #sheet { background: #f7f3ec; border-radius: 10px; padding: 18px; min-height: 160px; color: #141113; }
+  #sheet svg { width: 100%; height: auto; display: block; color: #141113; }
+  #sheet a.now, #sheet a.now * { fill: var(--red); color: var(--red); }
+  details { margin-top: 20px; }
+  pre { background: var(--cell); padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
+</style>
+<main>
+  <h1>Radio MuseCode</h1>
+  <p>Des phrases de sax qui s'inventent au fur et à mesure, jouées par le moteur écrit en Blood.</p>
+  <div class="bar">
+    <button id="play">Écouter</button>
+    <button id="skip" disabled>Phrase suivante</button>
+    <strong id="status"></strong>
+  </div>
+  <div id="sheet" aria-label="Partition pour sax alto"></div>
+  <details>
+    <summary>Le texte MuseCode, et le calage de l'image</summary>
+    <pre id="text"></pre>
+    <label>Recaler l'image sur le son <input id="lag" type="range" min="0" max="1000" step="20" value="600"> <output id="lagv">600</output> ms</label>
+  </details>
+</main>
+<script>
+// breath, growl, vibrato, brightness, swing, room, voice. Breath and growl stay at zero:
+// they are what crackled.
+const SOUND = [0, 0, 40, 45, 45, 35, 0]
+const $ = (id) => document.getElementById(id)
+let engine, audio, current, next, preparing = false, generation = 0, aired = 0
+
+function render(notation) {
+  const input = new TextEncoder().encode(notation + "\n"), size = 16_000_000
+  const [from, at, to] = [input.length, SOUND.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  new Uint8Array(engine.memory.buffer).set(SOUND, at)
+  const length = engine.muse_blow(from, input.length, at, SOUND.length, to, size) >>> 0
+  const wav = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(at, SOUND.length); engine.blood_free(to, size)
+  return wav
+}
+
+async function prepare() {
+  preparing = true
+  const turn = generation
+  try {
+    const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ seed: Math.floor(Math.random() * 2 ** 32) }) })
+    if (!answer.ok) throw new Error(`le serveur répond ${answer.status}`)
+    const { notation, bpm, svg } = await answer.json()
+    const buffer = await audio.decodeAudioData(render(notation).buffer)
+    if (turn !== generation) return
+    const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
+    const node = audio.createBufferSource()
+    node.buffer = buffer; node.connect(audio.destination); node.start(at)
+    next = { node, at, notation, bpm, svg, seconds: (16 * 60) / bpm }
+  } catch (error) {
+    $("status").textContent = `La radio s'est tue : ${error.message}`
+    await new Promise((done) => setTimeout(done, 3000))
+  } finally { preparing = false }
+}
+
+function show(phrase) {
+  $("sheet").innerHTML = phrase.svg
+  $("text").textContent = phrase.notation
+  $("status").textContent = `Phrase ${++aired}, ${phrase.bpm} à la noire`
+  $("skip").disabled = false
+}
+
+function tick() {
+  if (!audio || !$("play").dataset.on) return
+  const heardAt = audio.currentTime - $("lag").value / 1000
+  if (next && (!current || heardAt >= next.at)) { current = next; next = undefined; show(current) }
+  if (!next && !preparing) prepare()
+  if (!current) return
+  const step = Math.floor((heardAt - current.at) / (30 / current.bpm))
+  const marks = [...document.querySelectorAll("#sheet a[data-step]")]
+  const sounding = Math.max(-1, ...marks.map((a) => +a.dataset.step).filter((s) => s <= step))
+  marks.forEach((a) => a.classList.toggle("now", step < 32 && +a.dataset.step === sounding))
+}
+
+function silence() {
+  generation++
+  current?.node.stop(); next?.node.stop(); current = next = undefined; aired = 0
+  delete $("play").dataset.on
+  $("play").textContent = "Écouter"; $("skip").disabled = true; $("status").textContent = ""
+}
+
+async function listen() {
+  if ($("play").dataset.on) return silence()
+  audio ??= new AudioContext()
+  await audio.resume()
+  $("play").dataset.on = "1"; $("play").textContent = "Couper"; $("status").textContent = "Le sax chauffe…"
+}
+
+// The waiting phrase starts now instead of at the bar line.
+function skip() {
+  if (!next) return
+  current?.node.stop()
+  next.node.stop()
+  const node = audio.createBufferSource()
+  node.buffer = next.node.buffer; node.connect(audio.destination)
+  const at = audio.currentTime + 0.1
+  node.start(at)
+  current = { ...next, node, at }; next = undefined
+  show(current)
+}
+
+try { const lag = localStorage.getItem("muse-radio-lag"); if (lag) $("lag").value = lag } catch {}
+$("lagv").textContent = $("lag").value
+;(async () => {
+  const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
+  engine = (await WebAssembly.instantiate(bytes, {})).instance.exports
+  engine.__wasm_call_ctors?.()
+  $("play").onclick = listen
+  $("skip").onclick = skip
+  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; try { localStorage.setItem("muse-radio-lag", $("lag").value) } catch {} }
+  setInterval(tick, 80)
+})()
+</script>
+</html>

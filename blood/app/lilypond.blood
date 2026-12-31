@@ -7,7 +7,7 @@ const ALTO_WRITTEN_ABOVE: i32 = 9
 /// Spelling for D minor, the written key of the practice loop. Real spelling needs the
 /// degree that `resolve` drops today (slice 3 of the rewrite).
 fn note_name(midi: i32) -> str {
-    let names: [str; 12] = ["c", "cis", "d", "ees", "e", "f", "fis", "g", "gis", "a", "bes", "b"]
+    let names: [str; 12] = ["c", "cis", "d", "ees", "e", "f", "fis", "g", "aes", "a", "bes", "b"]
     let name = names[(midi % 12).to_u64()].clone()
     let octave = midi / 12 - 4
     for _i in 0..octave { name.push("'") }
@@ -15,22 +15,65 @@ fn note_name(midi: i32) -> str {
     name
 }
 
-/// One eighth per line, each tagged with its position, so a player can find the note
-/// being heard. A silent eighth is a rest.
-fn eighth_line(events: Vec<Event>, step: i64) -> str {
-    let onset = beats(step, 2)
-    for e in events {
-        if e.midi >= LEAD_FROM && e.onset == onset { return "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}8 % step $step\n" }
+/// A length in eighths, as LilyPond writes it.
+fn written(eighths: i64) -> str {
+    match eighths {
+        2 => "4",
+        3 => "4.",
+        4 => "2",
+        6 => "2.",
+        8 => "1",
+        _ => "8",
     }
-    "  r8 % step $step\n"
 }
 
+/// Whether a lead note starts on this eighth.
+fn starts(events: Vec<Event>, step: i64) -> bool {
+    let onset = beats(step, 2)
+    for e in events {
+        if e.midi >= LEAD_FROM && e.onset == onset { return true }
+    }
+    false
+}
+
+/// The rest to write at this eighth, and its length in eighths. A silence is written as
+/// long as the metre allows: a whole bar, a half on beats 1 or 3, a quarter on a beat.
+fn rest_at(events: Vec<Event>, step: i64) -> (str, i64) {
+    let silent = 1i64
+    while silent < 8 - step % 8 && !starts(events, step + silent) { silent += 1i64 }
+    if step % 8 == 0 && silent == 8 { return ("R1", 8i64) }
+    if step % 4 == 0 && silent >= 4 { return ("r2", 4i64) }
+    if step % 2 == 0 && silent >= 2 { return ("r4", 2i64) }
+    ("r8", 1i64)
+}
+
+/// One note or rest per line, tagged with the eighth it starts on, so a player can
+/// find the note being heard.
 pub fn lilypond(m: Music) -> str fails { ResolveError } {
     let r = resolve(m)?
     let steps = (m.duration().to_f64() * 2.0).to_i64()
     let out = "\\version \"2.24.0\"\n\\paper { indent = 0 tagline = ##f }\n"
-    out.push("\\new Staff \\with { instrumentName = \"\" } {\n  \\clef treble \\key d \\minor \\time 4/4 \\tempo 4 = ${r.bpm}\n")
-    for step in 0..steps { out.push(eighth_line(r.events, step)) }
+    out.push("\\new Staff \\with { instrumentName = \"\" } {\n  \\clef treble \\key d \\minor \\time 4/4 \\tempo \"Swing\" 4 = ${r.bpm}\n")
+    let busy = 0i64
+    for step in 0..steps {
+        if step >= busy {
+            let onset = beats(step, 2)
+            let line = ""
+            if !starts(r.events, step) {
+                let (rest, length) = rest_at(r.events, step)
+                busy = step + length
+                line = "  $rest % step $step\n"
+            }
+            for e in r.events {
+                if e.midi >= LEAD_FROM && e.onset == onset {
+                    let length = (e.dur.to_f64() * 2.0).to_i64()
+                    busy = step + length
+                    line = "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}${written(length)} % step $step\n"
+                }
+            }
+            out.push(line)
+        }
+    }
     out.push("  \\bar \"|.\"\n}\n")
     out
 }

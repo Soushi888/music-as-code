@@ -112,7 +112,7 @@ test "the sax is audible, finite, and starts and ends in silence" {
     assert samples[23999] < 0.01 && samples[23999] > -0.01
 }
 
-test "the alto part is written a major sixth above what sounds, one line per eighth" {
+test "the alto part is written a major sixth above what sounds, one line per note" {
     let ly = lilypond(parse("tempo(90) { key(F minor) { { F2:h | 1:e r:e b5:e 1':e } } }")?)?
-    assert ly.contains("  d''8 % step 0\n  r8 % step 1\n  gis''8 % step 2\n  d'''8 % step 3\n")
+    assert ly.contains("  d''8 % step 0\n  r8 % step 1\n  aes''8 % step 2\n  d'''8 % step 3\n")
 }
