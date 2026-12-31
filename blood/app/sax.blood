@@ -53,6 +53,12 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
     let phase = 0.0
     let noise = 7u64
     let tilt = 0.82 + 0.36 * tone.bright
+    // Breath is air through a mouthpiece: a band around 2 kHz, never a full hiss.
+    let air = formant(1900.0, 1300.0)
+    let chiff = formant(1200.0, 700.0)
+    let now: [f64; 20] = [0.0; 20]
+    let drift = 0.0
+    let drifting = 0.0
     for i in 0..frames {
         let t = i.to_f64() / rate
         while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
@@ -65,17 +71,24 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             let touch = if tongued { 0.35 + 0.65 * std.num.min(age / 0.03, 1.0) } else { 1.0 }
             let last = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.01
             let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.06, 1.0) } else { 1.0 }
-            wanted = touch * fall
+            // No two notes are blown alike, and a held note swells a little.
+            let swell = 1.0 + 0.06 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
+            wanted = touch * fall * (1.0 + 0.09 * quirk(note * 7 + 1)) * swell
             let scoop = if slurred { 0.0 } else { std.num.max(1.0 - age / 0.06, 0.0) * 0.35 }
-            let target = midi_hz(line[note].midi) * std.f64.pow(2.0, (0.0 - scoop) / 12.0)
+            let cents = 5.0 * quirk(note * 7 + 2)
+            let target = midi_hz(line[note].midi) * std.f64.pow(2.0, (cents / 100.0 - scoop) / 12.0)
             hz = if slurred { hz + (target - hz) * 0.008 } else { target }
         }
-        level += (wanted - level) * (if wanted > level { 0.004 } else { 0.002 })
+        level += (wanted - level) * (if wanted > level { 0.004 * (1.0 + 0.4 * quirk(note * 7 + 3)) } else { 0.002 })
         // The high harmonics arrive a little after the note: the reed takes time to open.
         open += (wanted - open) * 0.0012
         let late = std.num.min(std.num.max((age - 0.18) / 0.25, 0.0), 1.0)
         let depth = 0.015 * tone.vibrato * late
-        phase += hz * (1.0 + depth * std.f64.sin(6.283185307179586 * 5.2 * t)) / rate
+        // The lip is never still: a new small target ten times a second, reached slowly.
+        if i % 4800 == 0 { drifting = 0.0018 * quirk(i + 11) }
+        drift += (drifting - drift) * 0.0006
+        let rate_of_vibrato = 5.2 + 0.35 * quirk(note * 7 + 4)
+        phase += hz * (1.0 + drift + depth * std.f64.sin(6.283185307179586 * rate_of_vibrato * t)) / rate
         if playing && line[note].midi != loaded {
             loaded = line[note].midi
             for h in 0..20 { levels[h] = captured_level(table, loaded, h) }
@@ -84,13 +97,25 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let shade = tilt * (0.7 + 0.3 * open)
         let weight = 1.0
         for h in 0..20 {
-            sum += levels[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
+            now[h] += (levels[h] - now[h]) * 0.004
+            sum += now[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
             weight *= shade
         }
         noise = (noise * 1103515245 + 12345) % 2147483648
         let hiss = noise.to_f64() / 1073741824.0 - 1.0
         let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
-        out.push(((sum * 0.11 * rasp + hiss * (0.002 + 0.03 * tone.breath)) * level).to_f32())
+        // A puff of air starts a tongued note and dies in a few hundredths of a second.
+        let puff = if playing { std.num.max(1.0 - age / 0.045, 0.0) } else { 0.0 }
+        let breathing = air.step(hiss) * (0.004 + 0.06 * tone.breath) + chiff.step(hiss) * puff * 0.09
+        out.push(((sum * 0.11 * rasp + breathing) * level).to_f32())
     }
     out
+}
+
+/// A number from -1 to 1 that depends only on its seed: a player's quirk, the same at
+/// every render.
+fn quirk(seed: u64) -> f64 {
+    let x = (seed * 1103515245 + 12345) % 2147483648
+    let y = (x * 1103515245 + 12345) % 2147483648
+    y.to_f64() / 1073741824.0 - 1.0
 }
