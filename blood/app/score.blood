@@ -1,0 +1,147 @@
+/// The full score, or one chair of it, as LilyPond; and the events for a picture of the
+/// music. Seats: 0 double bass, 1 saxophone, 2 violin, 3 piano, 4 guitar, 5 bandoneón,
+/// 8 percussion.
+namespace muse
+
+fn sits(e: Event, seat: u64) -> bool {
+    match seat {
+        0u64 => e.part == 0 && e.midi < LEAD_FROM,
+        1u64 => is_lead(e),
+        5u64 => e.part >= 5 && e.part <= 7,
+        _ => e.part == seat,
+    }
+}
+
+fn anyone_at(events: Vec<Event>, seat: u64, step: i64) -> bool {
+    let onset = beats(step, 2)
+    for e in events {
+        if sits(e, seat) && e.onset == onset { return true }
+    }
+    false
+}
+
+/// Spelled for the concert key, F minor.
+fn concert_name(midi: i32) -> str {
+    let names: [str; 12] = ["c", "des", "d", "ees", "e", "f", "ges", "g", "aes", "a", "bes", "b"]
+    let name = names[(midi % 12).to_u64()].clone()
+    let octave = midi / 12 - 4
+    for _i in 0..octave { name.push("'") }
+    for _i in 0..(0 - octave) { name.push(",") }
+    name
+}
+
+/// What one player reads at this pitch: the alto in its own key, guitar and double bass an
+/// octave above what sounds.
+fn reads(midi: i32, seat: u64) -> str {
+    match seat {
+        1u64 => note_name(midi + ALTO_WRITTEN_ABOVE),
+        4u64 => concert_name(midi + 12),
+        0u64 => concert_name(midi + 12),
+        _ => concert_name(midi),
+    }
+}
+
+/// Notes sounding together become a chord; a silence is as long as the metre allows. Each
+/// line says which eighth it starts on and how many it lasts.
+fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
+    let out = ""
+    let busy = 0i64
+    for step in 0..steps {
+        if step >= busy {
+            let onset = beats(step, 2)
+            let pitches = ""
+            let count = 0u64
+            let length = 1i64
+            for e in events {
+                if sits(e, seat) && e.onset == onset {
+                    let name = reads(e.midi, seat)
+                    if seat == 8u64 { name = if e.midi >= 60 { "\\xNote c'" } else { "c'" } }
+                    if count > 0u64 { pitches.push(" ") }
+                    pitches.push(name)
+                    count += 1u64
+                    length = (e.dur.to_f64() * 2.0).to_i64()
+                }
+            }
+            let token = ""
+            if count == 0u64 {
+                let silent = 1i64
+                while silent < 8 - step % 8 && !anyone_at(events, seat, step + silent) { silent += 1i64 }
+                length = if step % 8 == 0 && silent == 8 { 8i64 } else if step % 4 == 0 && silent >= 4 { 4i64 } else if step % 2 == 0 && silent >= 2 { 2i64 } else { 1i64 }
+                token.push(if length == 8 { "R1" } else { "r" })
+                if length != 8 { token.push(written(length)) }
+            } else if count == 1u64 || seat == 8u64 {
+                token.push(pitches)
+                token.push(written(length))
+            } else {
+                token.push("<")
+                token.push(pitches)
+                token.push(">")
+                token.push(written(length))
+            }
+            busy = step + length
+            out.push("    $token % step $step for $length\n")
+        }
+    }
+    out
+}
+
+fn staff(events: Vec<Event>, seat: u64, steps: i64, bpm: i64) -> str {
+    let labels: [str; 9] = ["Contrebasse", "Sax alto", "Violon", "Piano", "Guitare", "Bandonéon", "", "", "Percussion"]
+    let label = labels[seat].clone()
+    let kind = if seat == 8u64 { "RhythmicStaff" } else { "Staff" }
+    let clef = if seat == 0u64 { "bass" } else { "treble" }
+    let key = if seat == 1u64 { "d" } else { "f" }
+    let body = measures(events, seat, steps)
+    let head = "  \\new $kind \\with { instrumentName = \"$label\" } {\n"
+    if seat != 8u64 { head.push("    \\clef $clef \\key $key \\minor\n") }
+    head.push("    \\time 4/4 \\tempo \"Swing\" 4 = $bpm\n")
+    head.push(body)
+    head.push("    \\bar \"|.\"\n  }\n")
+    head
+}
+
+fn plays(events: Vec<Event>, seat: u64) -> bool {
+    for e in events {
+        if sits(e, seat) { return true }
+    }
+    false
+}
+
+/// `view` is a seat, or 255 for everyone who plays, saxophone on top and bass below.
+pub fn full_score(m: Music, view: u64) -> str fails { ResolveError } {
+    let r = resolve(m)?
+    let steps = (m.duration().to_f64() * 2.0).to_i64()
+    let order: [u64; 7] = [1, 2, 4, 3, 5, 0, 8]
+    let out = "\\version \"2.24.0\"\n\\paper { indent = 22\\mm short-indent = 0 tagline = ##f }\n\\new StaffGroup <<\n"
+    for i in 0..7 {
+        let seat = order[i]
+        if (view == 255 || view == seat) && plays(r.events, seat) { out.push(staff(r.events, seat, steps, r.bpm)) }
+    }
+    out.push(">>\n")
+    out
+}
+
+@export("muse_score")
+pub fn muse_score(text: [u8], view: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
+    let m = parse(s) catch { _ => return 0 }
+    let seat = if view.len() > 0u64 { view[0].to_u64() } else { 255u64 }
+    let ly = full_score(m, seat) catch { _ => return 0 }
+    put(ly, mut out)
+}
+
+/// One line per sounding note: the eighth it starts on, its eighths, its pitch, its seat.
+@export("muse_events")
+pub fn muse_events(text: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
+    let m = parse(s) catch { _ => return 0 }
+    let r = resolve(m) catch { _ => return 0 }
+    let lines = ""
+    for e in r.events {
+        let from = (e.onset.to_f64() * 2.0).to_i64()
+        let length = (e.dur.to_f64() * 2.0).to_i64()
+        let seat = if e.part >= 5 && e.part <= 7 { 5u64 } else { e.part }
+        lines.push("$from $length ${e.midi} $seat\n")
+    }
+    put(lines, mut out)
+}

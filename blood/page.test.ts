@@ -125,3 +125,11 @@ test("phrases do not repeat themselves: rhythms and endings vary from seed to se
     expect(endings.size).toBeGreaterThanOrEqual(6)
   }
 })
+
+test("the score holds the whole band, or one chair of it", async () => {
+  const all = await engravePiece(3, "tango", 255), violin = await engravePiece(3, "tango", 2)
+  const notes = (svg: string) => [...svg.matchAll(/data-step="/g)].length
+  expect(notes(violin.svg)).toBeGreaterThan(4)
+  expect(notes(all.svg)).toBeGreaterThan(5 * notes(violin.svg))
+  expect(new Set(all.events.map((event: number[]) => event[3]))).toEqual(new Set([0, 1, 2, 3, 4, 5, 8]))
+}, 60000)

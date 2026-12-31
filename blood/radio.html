@@ -29,6 +29,12 @@
   .chord1 .pitch, .chord2 .pitch, .chord3 .pitch { color: #ffcb6b; }
   .violin .pitch { color: #f78c6c; } .piano .pitch { color: #c3e88d; } .guitar .pitch { color: #82aaff; }
   .percussion .pitch { color: #ff9cac; } .label { color: #6b6367; font-style: italic; }
+  #roll { display: block; width: 100%; margin-bottom: 14px; border-radius: 10px; overflow: hidden; }
+  #roll text { cursor: pointer; }
+  #roll .hit { opacity: .55; } #roll .hit.now { opacity: 1; stroke: #fff; stroke-width: 1.5; }
+  #seats { margin: 0 0 12px; gap: 8px; }
+  #seats button { padding: 6px 14px; font-size: 15px; border-bottom: 3px solid var(--seat); }
+  #seats button.on { background: #4a3f44; }
   #styles button.on { outline: 2px solid var(--red); }
 </style>
 <main>
@@ -43,7 +49,9 @@
     <button id="skip" disabled>Phrase suivante</button>
     <strong id="status"></strong>
   </div>
-  <div id="sheet" aria-label="Partition pour sax alto"></div>
+  <div id="seats" class="bar"></div>
+  <svg id="roll" role="img" aria-label="Carte de la musique, une bande par instrument"></svg>
+  <div id="sheet" aria-label="Partition"></div>
   <pre id="text" aria-label="Le texte MuseCode de la phrase"></pre>
   <details>
     <summary>Calage de l'image</summary>
@@ -88,18 +96,18 @@ async function renderer() {
 
 async function prepare() {
   preparing = true
-  const turn = generation
+  const turn = generation, seed = Math.floor(Math.random() * 2 ** 32)
   try {
     const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ seed: Math.floor(Math.random() * 2 ** 32), style }) })
+      body: JSON.stringify({ seed, style, view }) })
     if (!answer.ok) throw new Error(`le serveur répond ${answer.status}`)
-    const { notation, parts, bpm, bars, svg } = await answer.json()
+    const { notation, parts, bpm, bars, svg, events } = await answer.json()
     const buffer = await audio.decodeAudioData((await render(notation)).buffer)
     if (turn !== generation) return
     const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
     const node = audio.createBufferSource()
     node.buffer = buffer; node.connect(audio.destination); node.start(at)
-    next = { node, at, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
+    next = { node, at, seed, style, view, events, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
   } catch (error) {
     $("status").textContent = `La radio s'est tue : ${error.message}`
     await new Promise((done) => setTimeout(done, 3000))
@@ -122,9 +130,65 @@ function colored(part) {
 
 function show(phrase) {
   $("sheet").innerHTML = phrase.svg
+  if (phrase.view !== view) engrave(phrase)
+  seats(phrase); roll(phrase)
   $("text").innerHTML = phrase.parts.map(colored).join("")
   $("status").textContent = `Phrase ${++aired}, ${phrase.bpm} à la noire`
   $("skip").disabled = false
+}
+
+// The instruments, in the order of the score, with the colour they have everywhere.
+const PLAYERS = [[1, "Saxophone", "#f2ede6"], [2, "Violon", "#f78c6c"], [4, "Guitare", "#82aaff"], [3, "Piano", "#c3e88d"],
+  [5, "Bandonéon", "#ffcb6b"], [0, "Contrebasse", "#89ddff"], [8, "Percussion", "#ff9cac"]]
+let view = 255
+
+function seats(phrase) {
+  const here = PLAYERS.filter(([seat]) => phrase.events.some((e) => e[3] === seat))
+  $("seats").innerHTML = [[255, "Tout le monde", "#dc1f3a"], ...here]
+    .map(([seat, name, colour]) => `<button data-seat="${seat}" class="${seat === view ? "on" : ""}" style="--seat:${colour}">${name}</button>`).join("")
+  document.querySelectorAll("#seats button").forEach((b) => (b.onclick = () => watch(+b.dataset.seat)))
+}
+
+// One lane a player, pitch upwards inside it, time to the right: the whole phrase at a glance.
+function roll(phrase) {
+  const here = PLAYERS.filter(([seat]) => phrase.events.some((e) => e[3] === seat))
+  const total = phrase.bars * 8, width = 1000, left = 92, lane = (seat) => (view === 255 || view === seat ? (view === 255 ? 44 : 150) : 20)
+  const x = (step) => left + (step / total) * (width - left)
+  let top = 0, drawn = ""
+  for (const [seat, name, colour] of here) {
+    const notes = phrase.events.filter((e) => e[3] === seat), pitches = notes.map((e) => e[2])
+    const low = Math.min(...pitches), span = Math.max(6, Math.max(...pitches) - low), height = lane(seat)
+    const faded = view !== 255 && view !== seat
+    drawn += `<rect x="0" y="${top}" width="${width}" height="${height - 2}" fill="#1d191b"/>`
+    drawn += `<text x="8" y="${top + height / 2 + 4}" fill="${colour}" font-size="13" data-seat="${seat}">${name}</text>`
+    for (const [from, length, midi] of notes) {
+      const y = top + 3 + (1 - (midi - low) / span) * (height - 12)
+      drawn += `<rect class="hit" data-at="${from}" data-length="${length}" x="${x(from) + 1}" y="${y}" width="${Math.max(3, x(from + length) - x(from) - 3)}" height="${faded ? 3 : 6}" rx="2" fill="${colour}"/>`
+    }
+    top += height
+  }
+  for (let bar = 0; bar <= phrase.bars; bar++) drawn += `<line x1="${x(bar * 8)}" x2="${x(bar * 8)}" y1="0" y2="${top}" stroke="#3a3236"/>`
+  drawn += `<line id="head" x1="${left}" x2="${left}" y1="0" y2="${top}" stroke="#dc1f3a" stroke-width="2"/>`
+  $("roll").setAttribute("viewBox", `0 0 ${width} ${top}`)
+  $("roll").innerHTML = drawn
+  $("roll").querySelectorAll("text").forEach((t) => (t.onclick = () => watch(view === +t.dataset.seat ? 255 : +t.dataset.seat)))
+  $("roll").xOf = x
+}
+
+/** The score of the phrase for the chosen seat, asked again from its seed. */
+async function engrave(phrase) {
+  const wanted = view
+  const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ seed: phrase.seed, style: phrase.style, view: wanted }) })
+  if (!answer.ok || wanted !== view) return
+  Object.assign(phrase, { svg: (await answer.json()).svg, view: wanted })
+  if (phrase === current) $("sheet").innerHTML = phrase.svg
+}
+
+function watch(seat) {
+  view = seat
+  if (!current) return
+  seats(current); roll(current); engrave(current)
 }
 
 function tick() {
@@ -134,9 +198,11 @@ function tick() {
   if (!next && !preparing) prepare()
   if (!current) return
   const step = Math.floor((heardAt - current.at) / (30 / current.bpm))
-  const marks = [...document.querySelectorAll("#sheet a[data-step]")]
-  const sounding = Math.max(-1, ...marks.map((a) => +a.dataset.step).filter((s) => s <= step))
-  marks.forEach((a) => a.classList.toggle("now", step < current.bars * 8 && +a.dataset.step === sounding))
+  const inside = (element, from) => step >= from && step < from + +element.dataset.length
+  for (const mark of document.querySelectorAll("#sheet a[data-step]")) mark.classList.toggle("now", inside(mark, +mark.dataset.step))
+  for (const hit of document.querySelectorAll("#roll .hit")) hit.classList.toggle("now", inside(hit, +hit.dataset.at))
+  const x = $("roll").xOf?.(Math.max(0, Math.min(current.bars * 8, (heardAt - current.at) / (30 / current.bpm))))
+  if (x) { $("head")?.setAttribute("x1", x); $("head")?.setAttribute("x2", x) }
   for (const note of document.querySelectorAll("#text .note")) {
     const from = +note.dataset.at, until = from + +note.dataset.length
     note.classList.toggle("now", step >= from && step < until)

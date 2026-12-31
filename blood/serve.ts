@@ -7,18 +7,30 @@ const lilypondBin = process.env.LILYPOND ?? `${process.env.HOME}/.cache/musecode
 const engine = (await WebAssembly.instantiate(await Bun.file(`${here}/muse.wasm`).arrayBuffer(), {})).instance.exports as any
 engine.__wasm_call_ctors?.()
 
-export function toLilyPond(notation: string): string {
+/** Hands the engine some text and reads back what it writes. */
+function ask(door: string, notation: string, view?: number): string {
   const input = new TextEncoder().encode(notation + "\n")
-  const size = 100_000
+  const size = 200_000
   const from = engine.blood_alloc(input.length, 16) >>> 0
   const to = engine.blood_alloc(size, 16) >>> 0
+  const seat = engine.blood_alloc(1, 16) >>> 0
   new Uint8Array(engine.memory.buffer).set(input, from)
-  const length = engine.muse_lilypond(from, input.length, to, size) >>> 0
+  new Uint8Array(engine.memory.buffer)[seat] = view ?? 0
+  const length = (view === undefined ? engine[door](from, input.length, to, size) : engine[door](from, input.length, seat, 1, to, size)) >>> 0
   const text = new TextDecoder().decode(new Uint8Array(engine.memory.buffer).slice(to, to + length))
   engine.blood_free(from, input.length)
   engine.blood_free(to, size)
+  engine.blood_free(seat, 1)
   return text
 }
+
+export const toLilyPond = (notation: string) => ask("muse_lilypond", notation)
+
+/** 255 is the whole band, otherwise one seat (see app/score.blood). */
+export const SEATS = [255, 0, 1, 2, 3, 4, 5, 8]
+
+/** Every note as [eighth it starts on, eighths, pitch, seat]. */
+export const events = (notation: string) => ask("muse_events", notation).trim().split("\n").map((line) => line.split(" ").map(Number))
 
 /** LilyPond runs Scheme from its input, so the server takes a grid, never a `.ly` or free text. */
 type Request_ = { grid: (number | null)[]; bpm: number; echo: boolean }
@@ -34,16 +46,17 @@ function isGridRequest(body: any): body is Request_ {
 export function tagSteps(svg: string, source: string): string {
   const lines = source.split("\n")
   return svg.replace(/<a[^>]*xlink:href="textedit:\/\/[^"]*?:(\d+):\d+:\d+"[^>]*>/g, (_link, line) => {
-    const step = lines[Number(line) - 1]?.match(/% step (\d+)/)?.[1]
-    return step === undefined ? "<a>" : `<a data-step="${step}">`
+    const [, step, length] = lines[Number(line) - 1]?.match(/% step (\d+)(?: for (\d+))?/) ?? []
+    return step === undefined ? "<a>" : `<a data-step="${step}" data-length="${length ?? 1}">`
   })
 }
 
 export const engrave = (request: Request_) => engraveNotation(score(request.grid, request.bpm, request.echo))
 
 /** Only for notation this server wrote itself (from a grid or a seed). */
-async function engraveNotation(notation: string, mark = "Swing"): Promise<string> {
-  const source = toLilyPond(notation).replace('"Swing"', JSON.stringify(mark))
+async function engraveNotation(notation: string, mark = "Swing", view?: number): Promise<string> {
+  const written = view === undefined ? toLilyPond(notation) : ask("muse_score", notation, view)
+  const source = written.replaceAll('"Swing"', JSON.stringify(mark))
   const folder = (await Bun.$`mktemp -d`.text()).trim()
   try {
     await Bun.write(`${folder}/score.ly`, source)
@@ -55,9 +68,9 @@ async function engraveNotation(notation: string, mark = "Swing"): Promise<string
   }
 }
 
-export async function engravePiece(seed: number, style = "jazz") {
+export async function engravePiece(seed: number, style = "jazz", view = 255) {
   const written = piece(seed, style)
-  return { ...written, svg: await engraveNotation(written.notation, written.mark) }
+  return { ...written, events: events(written.notation), view, svg: await engraveNotation(written.notation, written.mark, view) }
 }
 
 if (import.meta.main) {
@@ -77,9 +90,10 @@ if (import.meta.main) {
       }
       if (request.method === "POST" && pathname === "/piece") {
         if (request.headers.get("content-type") !== "application/json") return new Response("json only", { status: 415 })
-        const { seed, style } = (await request.json().catch(() => null)) ?? {}
-        if (!Number.isInteger(seed) || !Object.hasOwn(STYLES, style)) return new Response("not a seed and a style", { status: 400 })
-        return Response.json(await engravePiece(seed, style))
+        const { seed, style, view = 255 } = (await request.json().catch(() => null)) ?? {}
+        if (!Number.isInteger(seed) || !Object.hasOwn(STYLES, style) || !SEATS.includes(view))
+          return new Response("not a seed, a style and a seat", { status: 400 })
+        return Response.json(await engravePiece(seed, style, view))
       }
       if (pathname === "/") return new Response(Bun.file(`${here}/radio.built.html`))
       if (pathname === "/exercice") return new Response(Bun.file(`${here}/sax.html`))
