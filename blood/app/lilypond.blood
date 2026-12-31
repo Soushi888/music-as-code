@@ -1,0 +1,45 @@
+/// The saxophone part as LilyPond, written for an E flat alto.
+namespace muse
+
+/// An alto sounds a major sixth below what its player reads.
+const ALTO_WRITTEN_ABOVE: i32 = 9
+
+/// Spelling for D minor, the written key of the practice loop. Real spelling needs the
+/// degree that `resolve` drops today (slice 3 of the rewrite).
+fn note_name(midi: i32) -> str {
+    let names: [str; 12] = ["c", "cis", "d", "ees", "e", "f", "fis", "g", "gis", "a", "bes", "b"]
+    let name = names[(midi % 12).to_u64()].clone()
+    let octave = midi / 12 - 4
+    for _i in 0..octave { name.push("'") }
+    for _i in 0..(0 - octave) { name.push(",") }
+    name
+}
+
+/// One eighth per line, each tagged with its position, so a player can find the note
+/// being heard. A silent eighth is a rest.
+fn eighth_line(events: Vec<Event>, step: i64) -> str {
+    let onset = beats(step, 2)
+    for e in events {
+        if e.midi >= 58 && e.onset == onset { return "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}8 % step $step\n" }
+    }
+    "  r8 % step $step\n"
+}
+
+pub fn lilypond(m: Music) -> str fails { ResolveError } {
+    let r = resolve(m)?
+    let steps = (m.duration().to_f64() * 2.0).to_i64()
+    let out = "\\version \"2.24.0\"\n\\paper { indent = 0 tagline = ##f }\n"
+    out.push("\\new Staff \\with { instrumentName = \"\" } {\n  \\clef treble \\key d \\minor \\time 4/4 \\tempo 4 = ${r.bpm}\n")
+    for step in 0..steps { out.push(eighth_line(r.events, step)) }
+    out.push("  \\bar \"|.\"\n}\n")
+    out
+}
+
+/// The browser and server door: notation in, LilyPond out, nothing on a bad text.
+@export("muse_lilypond")
+pub fn muse_lilypond(text: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
+    let m = parse(s) catch { _ => return 0 }
+    let ly = lilypond(m) catch { _ => return 0 }
+    put(ly, mut out)
+}

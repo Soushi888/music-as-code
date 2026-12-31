@@ -1,7 +1,7 @@
 Package {
     name: "muse"
     entry: "muse.main"
-    ffi: Ffi { symbols: ["muse_report", "muse_render"] }
+    ffi: Ffi { symbols: ["muse_report", "muse_render", "muse_lilypond"] }
     deps: [
         Dep { name: "rational", source: .Blood }
         Dep { name: "audio", source: .Blood, caps: [] }

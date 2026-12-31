@@ -36,3 +36,11 @@ test("in echo mode the second two bars hold the bass alone", () => {
   const difference = (from: number, to: number) => loudness(withNotes.slice(from, to).map((x, i) => x - without[from + i]))
   expect(difference(0, bar)).toBeGreaterThan(5 * difference(bar + 48000, 2 * bar))
 })
+
+const { engrave } = await import("./serve.ts")
+
+test("the engraved score links every sounding eighth to its step", async () => {
+  const svg: string = await engrave({ grid: tune, bpm: 96, echo: false })
+  const steps = new Set([...svg.matchAll(/data-step="(\d+)"/g)].map((m) => Number(m[1])))
+  for (const [step, note] of tune.entries()) if (note !== null) expect(steps.has(step)).toBe(true)
+}, 30000)

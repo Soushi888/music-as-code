@@ -16,6 +16,10 @@
   .cell.now { outline: 2px solid var(--ink); }
   button.go { background: var(--red); color: white; border: 0; border-radius: 6px; padding: 10px 22px; font-size: 16px; cursor: pointer; }
   .bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  #sheet { background: #f7f3ec; border-radius: 8px; margin-top: 16px; padding: 14px; min-height: 90px; }
+  #sheet svg { width: 100%; height: auto; display: block; color: #141113; }
+  #sheet a.now, #sheet a.now * { fill: var(--red); color: var(--red); }
+  button.go.alt { background: #373034; }
   pre { background: var(--cell); padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
 </style>
 <main>
@@ -23,9 +27,12 @@
   <p>Clique des notes. La grille devient du MuseCode, et le moteur écrit en Blood le lit et le joue. Fa mineur ; les noms entre parenthèses sont pour ton alto.</p>
   <div class="bar">
     <button class="go" id="play">Jouer</button>
+    <button class="go alt" id="new">Nouvelle phrase</button>
+    <label><input id="count" type="checkbox" checked> Décompte</label>
     <label>Tempo <input id="bpm" type="range" min="60" max="160" value="96"> <output id="bpmv">96</output></label>
     <label><input id="echo" type="checkbox"> À toi : deux mesures de basse seule</label>
   </div>
+  <div id="sheet" aria-label="Partition pour sax alto"></div>
   <div id="grid"></div>
   <p id="status"></p>
   <pre id="text"></pre>
@@ -41,7 +48,42 @@ const store = {
   load: () => { try { return JSON.parse(localStorage.getItem("muse-sax")) } catch { return null } },
 }
 const enc = new TextEncoder(), dec = new TextDecoder()
-let engine, audio, source, startedAt = 0, loopLength = 0, pending
+let engine, audio, source, startedAt = 0, loopLength = 0, pending, engraving
+let playing = 0
+
+async function engrave() {
+  engraving?.abort()
+  engraving = new AbortController()
+  try {
+    const answer = await fetch("/score", { method: "POST", headers: { "content-type": "application/json" }, signal: engraving.signal,
+      body: JSON.stringify({ grid, bpm: +$("bpm").value, echo: $("echo").checked }) })
+    if (!answer.ok) throw new Error(answer.status)
+    $("sheet").innerHTML = await answer.text()
+  } catch (error) {
+    if (error.name !== "AbortError") $("sheet").textContent = "La partition a besoin du serveur : bun serve.ts, puis http://127.0.0.1:4407/"
+  }
+}
+
+// Four clicks before the first note, so a sight reader can breathe in.
+function countIn(beat) {
+  for (let i = 0; i < 4; i++) {
+    const tone = audio.createOscillator(), level = audio.createGain(), at = audio.currentTime + i * beat
+    tone.frequency.value = i ? 900 : 1300
+    level.gain.setValueAtTime(0.25, at); level.gain.exponentialRampToValueAtTime(0.001, at + 0.06)
+    tone.connect(level).connect(audio.destination); tone.start(at); tone.stop(at + 0.07)
+  }
+  return 4 * beat
+}
+
+// Steps and leaps inside the eight notes, with room to breathe at the end.
+function phrase() {
+  let note = 7
+  for (let i = 0; i < 16; i++) {
+    note = Math.max(0, Math.min(7, note + [-2, -1, -1, 1, 1, 2][Math.floor(Math.random() * 6)]))
+    grid[i] = i >= 14 || (i % 2 && Math.random() < 0.3) ? null : note
+  }
+  cells(); changed()
+}
 
 function call(name, piece, size) {
   const input = enc.encode(piece + "\n")
@@ -75,7 +117,8 @@ function draw() {
 
 const text = () => score(grid, +$("bpm").value, $("echo").checked)
 
-async function start() {
+async function start(fresh) {
+  const turn = ++playing
   const wav = call("muse_render", text(), 16_000_000)
   if (!wav.length) { $("status").textContent = "Le moteur n'a rien rendu."; return }
   audio ??= new AudioContext()
@@ -89,27 +132,30 @@ async function start() {
     // the tail that rings past the loop end is folded back onto its start
     for (let i = 0; i < from.length; i++) to[i % frames] += from[i]
   }
+  if (turn !== playing) return
   source?.stop()
   source = audio.createBufferSource()
-  source.buffer = loop; source.loop = true; source.connect(audio.destination); source.start()
-  startedAt = audio.currentTime
+  const wait = fresh && $("count").checked ? countIn(60 / +$("bpm").value) : 0
+  source.buffer = loop; source.loop = true; source.connect(audio.destination); source.start(audio.currentTime + wait)
+  startedAt = audio.currentTime + wait
   $("play").textContent = "Arrêter"
   $("status").textContent = `Boucle de ${loopLength.toFixed(1)} s.`
 }
 
-function stop() { source?.stop(); source = undefined; $("play").textContent = "Jouer"; $("status").textContent = "" }
+function stop() { playing++; source?.stop(); source = undefined; $("play").textContent = "Jouer"; $("status").textContent = "" }
 
 function changed() {
   $("bpmv").textContent = $("bpm").value
   $("text").textContent = text()
   store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked })
   clearTimeout(pending)
-  if (source) pending = setTimeout(start, 250)
+  pending = setTimeout(() => { engrave(); if (source) start(false) }, 250)
 }
 
 function follow() {
-  const step = source ? Math.floor(((audio.currentTime - startedAt) % loopLength) / (30 / +$("bpm").value)) : -1
+  const step = source && audio.currentTime >= startedAt ? Math.floor(((audio.currentTime - startedAt) % loopLength) / (30 / +$("bpm").value)) : -1
   document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("now", +c.dataset.step === step))
+  document.querySelectorAll("#sheet a[data-step]").forEach((a) => a.classList.toggle("now", +a.dataset.step === step))
   requestAnimationFrame(follow)
 }
 
@@ -121,7 +167,8 @@ if (saved) { grid.splice(0, 16, ...saved.grid); $("bpm").value = saved.bpm; $("e
   engine = (await WebAssembly.instantiate(bytes, {})).instance.exports
   engine.__wasm_call_ctors?.()
   draw(); changed()
-  $("play").onclick = () => (source ? stop() : start())
+  $("play").onclick = () => (source ? stop() : start(true))
+  $("new").onclick = phrase
   $("bpm").oninput = changed
   $("echo").onchange = changed
   follow()
