@@ -56,8 +56,8 @@ async function engraveNotation(notation: string): Promise<string> {
 }
 
 export async function engravePiece(seed: number) {
-  const { notation, bpm } = piece(seed)
-  return { notation, bpm, svg: await engraveNotation(notation) }
+  const written = piece(seed)
+  return { ...written, svg: await engraveNotation(written.notation) }
 }
 
 if (import.meta.main) {

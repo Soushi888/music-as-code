@@ -17,7 +17,15 @@
   #sheet svg { width: 100%; height: auto; display: block; color: #141113; }
   #sheet a.now, #sheet a.now * { fill: var(--red); color: var(--red); }
   details { margin-top: 20px; }
-  pre { background: var(--cell); padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
+  pre { background: #1d191b; border: 1px solid var(--cell); padding: 18px 20px; border-radius: 10px; margin-top: 16px;
+        font: 15px/1.9 ui-monospace, "JetBrains Mono", monospace; white-space: pre-wrap; color: #8d8589; }
+  .word { color: #c792ea; } .key { color: #82aaff; } .number { color: #f78c6c; }
+  .note { border-radius: 4px; padding: 1px 2px; transition: background .12s; }
+  .pitch { color: var(--ink); font-weight: 600; } .rest .pitch { color: #8d8589; } .length { color: #c3e88d; }
+  .note.done { background: #2f2629; }
+  .note.now { background: var(--red); }
+  .note.now span { color: white; }
+  .bass .pitch { color: #89ddff; }
 </style>
 <main>
   <h1>Radio MuseCode</h1>
@@ -28,9 +36,9 @@
     <strong id="status"></strong>
   </div>
   <div id="sheet" aria-label="Partition pour sax alto"></div>
+  <pre id="text" aria-label="Le texte MuseCode de la phrase"></pre>
   <details>
-    <summary>Le texte MuseCode, et le calage de l'image</summary>
-    <pre id="text"></pre>
+    <summary>Calage de l'image</summary>
     <label>Recaler l'image sur le son <input id="lag" type="range" min="0" max="1000" step="20" value="600"> <output id="lagv">600</output> ms</label>
   </details>
 </main>
@@ -59,22 +67,35 @@ async function prepare() {
     const answer = await fetch("/piece", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ seed: Math.floor(Math.random() * 2 ** 32) }) })
     if (!answer.ok) throw new Error(`le serveur répond ${answer.status}`)
-    const { notation, bpm, svg } = await answer.json()
+    const { notation, parts, bpm, svg } = await answer.json()
     const buffer = await audio.decodeAudioData(render(notation).buffer)
     if (turn !== generation) return
     const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
     const node = audio.createBufferSource()
     node.buffer = buffer; node.connect(audio.destination); node.start(at)
-    next = { node, at, notation, bpm, svg, seconds: (16 * 60) / bpm }
+    next = { node, at, parts, bpm, svg, seconds: (16 * 60) / bpm }
   } catch (error) {
     $("status").textContent = `La radio s'est tue : ${error.message}`
     await new Promise((done) => setTimeout(done, 3000))
   } finally { preparing = false }
 }
 
+const span = (kind, text) => `<span class="${kind}">${text}</span>`
+
+// Notes carry their time; the rest of the text is coloured by what each word is.
+function colored(part) {
+  if (part.voice) {
+    const [pitch, length] = part.text.split(":")
+    const kind = `note ${part.voice}${pitch === "r" ? " rest" : ""}`
+    return `<span class="${kind}" data-at="${part.at}" data-length="${part.length}">${span("pitch", pitch)}:${span("length", length)}</span>`
+  }
+  return part.text.replace(/(tempo|time|key|transpose_diatonic)|(F minor)|(-?\d+)/g,
+    (found, word, key) => span(word ? "word" : key ? "key" : "number", found))
+}
+
 function show(phrase) {
   $("sheet").innerHTML = phrase.svg
-  $("text").textContent = phrase.notation
+  $("text").innerHTML = phrase.parts.map(colored).join("")
   $("status").textContent = `Phrase ${++aired}, ${phrase.bpm} à la noire`
   $("skip").disabled = false
 }
@@ -89,6 +110,11 @@ function tick() {
   const marks = [...document.querySelectorAll("#sheet a[data-step]")]
   const sounding = Math.max(-1, ...marks.map((a) => +a.dataset.step).filter((s) => s <= step))
   marks.forEach((a) => a.classList.toggle("now", step < 32 && +a.dataset.step === sounding))
+  for (const note of document.querySelectorAll("#text .note")) {
+    const from = +note.dataset.at, until = from + +note.dataset.length
+    note.classList.toggle("now", step >= from && step < until)
+    note.classList.toggle("done", step >= until)
+  }
 }
 
 function silence() {

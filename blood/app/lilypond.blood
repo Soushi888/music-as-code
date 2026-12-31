@@ -7,7 +7,7 @@ const ALTO_WRITTEN_ABOVE: i32 = 9
 /// Spelling for D minor, the written key of the practice loop. Real spelling needs the
 /// degree that `resolve` drops today (slice 3 of the rewrite).
 fn note_name(midi: i32) -> str {
-    let names: [str; 12] = ["c", "cis", "d", "ees", "e", "f", "fis", "g", "aes", "a", "bes", "b"]
+    let names: [str; 12] = ["c", "cis", "d", "ees", "e", "f", "ges", "g", "aes", "a", "bes", "b"]
     let name = names[(midi % 12).to_u64()].clone()
     let octave = midi / 12 - 4
     for _i in 0..octave { name.push("'") }

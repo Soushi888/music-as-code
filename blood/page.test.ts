@@ -62,3 +62,16 @@ test("silences are written as long as the metre allows, and the blue note as a f
   const written = source.split("\n").filter((line) => line.includes("% step")).map((line) => line.trim().split(" ")[0])
   expect(written).toEqual(["aes'2", "r2", "R1", "r4", "r8", "d''8", "r2"])
 })
+
+test("the code of a radio phrase says when each note sounds, four bars in both voices", async () => {
+  const phrase = await engravePiece(99)
+  expect(phrase.parts.map((part: { text: string }) => part.text).join("")).toBe(phrase.notation)
+  for (const voice of ["bass", "lead"]) {
+    let clock = 0
+    for (const part of phrase.parts.filter((p: { voice?: string }) => p.voice === voice)) {
+      expect(part.at).toBe(clock)
+      clock += part.length
+    }
+    expect(clock).toBe(32)
+  }
+}, 30000)
