@@ -78,20 +78,20 @@ pub fn bandoneon(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
             }
             let noise = count * 977 + 7u64
             let air = band(2400.0, 2600.0)
-            let speaking = if dragged { 0.13 } else if short { 0.012 } else { 0.11 - 0.05 * std.num.min(force, 1.0) }
+            let speaking = if dragged { 0.13 } else if short { 0.012 } else { 0.17 - 0.07 * std.num.min(force, 1.0) }
             for i in 0..frames {
                 let t = i.to_f64() / rate
                 let drawn = std.num.min(t / speaking, 1.0)
                 let attack = if dragged { drawn * drawn * drawn } else { drawn * (2.0 - drawn) }
                 let release = if i > held { std.f64.exp(0.0 - (i - held).to_f64() / (0.022 * rate)) } else { 1.0 }
                 let shape = if short { 1.0 + 0.6 * std.f64.exp(0.0 - t / 0.05) } else {
-                    0.72 + 0.28 * std.f64.sin(3.141592653589793 * std.num.min(t / length, 1.0)) + 0.35 * force * std.f64.exp(0.0 - t / 0.16)
+                    0.72 + 0.28 * std.f64.sin(3.141592653589793 * std.num.min(t / length, 1.0)) + 0.45 * force * std.f64.exp(0.0 - t / 0.22)
                 }
                 let press = attack * release * shape * force * bellows[start + i].to_f64()
                 noise = (noise * 1103515245 + 12345) % 2147483648
                 let hiss = air.step(noise.to_f64() / 1073741824.0 - 1.0)
                 // The bright part of a reed grows faster than its pressure.
-                let shine = std.num.min(0.45 + 1.1 * press, 1.8)
+                let shine = std.num.min(0.15 + 1.5 * press * press + 0.25 * press, 2.0)
                 out[start + i] += ((reeds[i].to_f64() + shine * edge[i].to_f64()) * press * 0.1 + hiss * press * 0.011).to_f32()
             }
             // The button's leather and the wooden box.
@@ -133,7 +133,7 @@ pub fn upright(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
                 }
             }
             ring(mut out, start, hz, e.midi, seconds(e.dur, bpm), force
-                Wire { loud: 0.2, touch: 0.012, stiff: 0.00006, dying: 1.2, lasting: 0.35, beating: 2.2, damped: 0.045, seed: count * 73 + 9 }, table, bitten, at)
+                Wire { loud: 0.2, touch: 0.022, stiff: 0.00006, dying: 1.2, lasting: 0.35, beating: 2.2, damped: 0.045, seed: count * 73 + 9 }, table, bitten, at)
             knock(mut out, start, [62.0, 101.0, 158.0, 227.0, 340.0, 560.0], 0.045 * force, 22.0, 2.0, count * 11 + 6)
         }
     }

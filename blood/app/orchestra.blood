@@ -65,8 +65,8 @@ pub fn violin(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
         hz += (target - hz) * (if joined && length > 0.35 { 0.0011 } else if joined { 0.004 } else { 0.05 })
         if i % 4800 == 0 { leaning = quirk(i / 4800u64 * 7 + 5) }
         lean += (leaning - lean) * 0.0004
-        if i % 11000 == 0 { going = quirk(i / 11000u64 * 13 + 2) }
-        place += (going - place) * 0.0002
+        if i % 9000 == 0 { going = quirk(i / 9000u64 * 13 + 2) }
+        place += (going - place) * 0.0003
         hold = std.num.min(std.num.max((age - 0.16) / 0.45, 0.0), 1.0)
         shake += (5.3 + 0.5 * hold + 0.35 * lean) / rate
         let wave = std.f64.sin(6.283185307179586 * shake)
@@ -88,12 +88,12 @@ pub fn violin(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
         let sum = 0.1 * x
         for k in 0..10 { 
             // Where the bow touches is never the same place: each note favours its own colours.
-            let share = shares[k] * (1.0 + 0.28 * quirk(note * 47 + k * 3)) * (1.0 + (if k >= 5 { 0.45 } else { -0.2 }) * place)
+            let share = shares[k] * (1.0 + 0.28 * quirk(note * 47 + k * 3)) * (1.0 + (if k >= 7 { 0.75 } else if k >= 5 { -0.6 } else if k % 2 == 0 { 0.5 } else { -0.5 }) * place)
             sum += share * body[k].step(x)
         }
         // Pressing opens the sound.
         round += (sum - round) * 0.3
-        let open = std.num.min(std.num.max(0.08 + 0.8 * level + 0.25 * lean, 0.05), 1.0)
+        let open = std.num.min(std.num.max(0.08 + 0.8 * level + 0.3 * lean - 0.3 * std.num.max(1.0 - age / 0.25, 0.0), 0.05), 1.0)
         out[i] = ((round + (sum - round) * open) * level * 0.2).to_f32()
     }
     out
