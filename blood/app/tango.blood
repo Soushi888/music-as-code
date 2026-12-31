@@ -21,61 +21,91 @@ pub fn accented(line: Vec<Blown>, bpm: i64) -> Vec<Blown> {
     out
 }
 
-/// Parts 5 to 7 on the captured bandoneón: reeds a few cents apart, a
-/// bite and a key click on short notes, fingers never quite together, and bellows that
-/// breathe across the bars.
+/// Parts 5 to 7 on the bandoneón: every key opens two steel reeds an octave apart, one set of
+/// bellows feeds them all, and the reeds speak later and brighter the harder it is pulled.
 pub fn bandoneon(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
     let table = captured_bandoneon()
     let bitten = captured_bandoneon_attack()
     let at = bandoneon_notes()
     let rate = SAMPLE_RATE.to_f64()
     let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
+    let bellows = std.Vec.filled<f32>(out.len(), 1.0f32)
+    let arm = 0.0f64
+    let pull = 0.0f64
+    for i in 0..bellows.len() {
+        if i % 6000 == 0 { pull = quirk(i / 6000u64 * 3 + 1) }
+        arm += (pull - arm) * 0.0003
+        bellows[i] = (1.0 + 0.16 * arm).to_f32()
+    }
     let count = 0u64
     for e in events {
         if e.part >= 5 && e.part <= 7 {
             count += 1u64
             let dragged = (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 16 == 0 && e.onset.to_f64() > 0.0
             let early: f64 = if dragged { 0.13 } else { 0.0 }
-            let onset = seconds(e.onset, bpm) - early + 0.009 * (e.part - 5).to_f64() + 0.006 * quirk(count * 17)
-            let start = (std.num.max(onset, 0.0) * rate).to_u64()
+            let start = onset_of(e, bpm, 0.009 * (e.part - 5).to_f64() + 0.006 * quirk(count * 17) - early)
             let length = seconds(e.dur, bpm)
             let short = length < 0.4
-            let frames = ((length + early + 0.09) * rate).to_u64()
-            let hz = midi_hz(e.midi)
-            let push = 1.0 + 0.18 * quirk(count / 3u64 * 29 + 1)
-            let strong = (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 8 == 0
-            let noise = count * 977 + 7u64
-            for i in 0..frames {
-                if start + i >= out.len() { break }
-                let t = i.to_f64() / rate
-                let drawn = std.num.min(t / 0.13, 1.0)
-                let attack = if dragged { drawn * drawn * drawn } else { std.num.min(t / (if short { 0.008 } else { 0.06 }), 1.0) }
-                let release = if t > length + early { std.num.max(1.0 - (t - length - early) / 0.09, 0.0) } else { 1.0 }
-                let breath = if short {
-                    1.0 + 0.5 * std.num.max(1.0 - t / 0.07, 0.0)
-                } else {
-                    0.55 + 0.45 * std.f64.sin(3.141592653589793 * std.num.min(t / length, 1.0)) + 0.03 * std.f64.sin(6.283185307179586 * 4.6 * t)
+            let held = ((length + early) * rate).to_u64()
+            if start >= out.len() { continue }
+            let frames = std.num.min(held + (0.12 * rate).to_u64(), out.len() - start)
+            let hz = midi_hz(e.midi) * std.f64.exp(0.0009 * quirk(count * 43))
+            let force = weight_of(e, count / 3u64)
+            // The reeds, summed first, then given their breath.
+            let reeds = std.Vec.filled<f32>(frames, 0.0f32)
+            let edge = std.Vec.filled<f32>(frames, 0.0f32)
+            for h in 0..20 {
+                let own = hz * (h + 1).to_f64()
+                if own > 11000.0 { break }
+                let level = 0.5 * (captured_level(table, at, e.midi, h) + captured_level(bitten, at, e.midi, h)) * (1.0 + 0.2 * quirk(count * 71 + h * 5))
+                for reed in 0..2 {
+                    // The upper reed of the pair, a little out of tune with the lower one's octave.
+                    if reed == 1 && h >= 8 { continue }
+                    let turn = 6.283185307179586 * own * (if reed == 1 { 2.0016 + 0.0008 * quirk(count * 7) } else { 1.0 }) / rate
+                    if turn > 1.45 { continue }
+                    let a = 2.0 * std.f64.cos(turn)
+                    let start_at = 1.7 * quirk(count * 5 + h)
+                    let one = std.f64.sin(start_at) * level * (if reed == 1 { 0.3 } else { 1.0 })
+                    let two = std.f64.sin(start_at - turn) * level * (if reed == 1 { 0.3 } else { 1.0 })
+                    let bright = h >= 3 || (reed == 1 && h >= 1)
+                    for i in 0..frames {
+                        let y = a * one - two
+                        two = one
+                        one = y
+                        if bright { edge[i] += y.to_f32() } else { reeds[i] += y.to_f32() }
+                    }
                 }
-                let bite = std.num.max(1.0 - t / 0.09, 0.0)
-                let sum = 0.0
-                for h in 0..12 {
-                    let turn = 6.283185307179586 * hz * (h + 1).to_f64() * t
-                    let weight = captured_level(table, at, e.midi, h) * (1.0 - bite) + captured_level(bitten, at, e.midi, h) * bite
-                    sum += weight * (std.f64.sin(turn) + 0.7 * std.f64.sin(turn * 1.0038))
-                }
-                noise = (noise * 1103515245 + 12345) % 2147483648
-                let click = if short { (noise.to_f64() / 1073741824.0 - 1.0) * std.num.max(1.0 - t / 0.006, 0.0) * 0.12 } else { 0.0 }
-                let accent = if strong { 1.2 } else { 1.0 }
-                out[start + i] += ((sum * 0.1 + click) * attack * release * breath * push * accent * (e.level.to_f64() / 100.0)).to_f32()
             }
+            let noise = count * 977 + 7u64
+            let air = band(2400.0, 2600.0)
+            let speaking = if dragged { 0.13 } else if short { 0.012 } else { 0.11 - 0.05 * std.num.min(force, 1.0) }
+            for i in 0..frames {
+                let t = i.to_f64() / rate
+                let drawn = std.num.min(t / speaking, 1.0)
+                let attack = if dragged { drawn * drawn * drawn } else { drawn * (2.0 - drawn) }
+                let release = if i > held { std.f64.exp(0.0 - (i - held).to_f64() / (0.022 * rate)) } else { 1.0 }
+                let shape = if short { 1.0 + 0.6 * std.f64.exp(0.0 - t / 0.05) } else {
+                    0.72 + 0.28 * std.f64.sin(3.141592653589793 * std.num.min(t / length, 1.0)) + 0.35 * force * std.f64.exp(0.0 - t / 0.16)
+                }
+                let press = attack * release * shape * force * bellows[start + i].to_f64()
+                noise = (noise * 1103515245 + 12345) % 2147483648
+                let hiss = air.step(noise.to_f64() / 1073741824.0 - 1.0)
+                // The bright part of a reed grows faster than its pressure.
+                let shine = std.num.min(0.45 + 1.1 * press, 1.8)
+                out[start + i] += ((reeds[i].to_f64() + shine * edge[i].to_f64()) * press * 0.1 + hiss * press * 0.011).to_f32()
+            }
+            // The button's leather and the wooden box.
+            knock(mut out, onset_of(e, bpm, 0.0 - early), [190.0, 310.0, 460.0, 690.0, 980.0, 1450.0], 0.012 * (if short { 1.6 } else { 1.0 }), 90.0, 3.0, count * 3 + 8)
         }
     }
     out
 }
 
-/// A plucked double bass: the captured string, each harmonic dying faster than the one below.
+/// The double bass: a finger pulls a thick string, the body answers under it, and now and
+/// then the bow drags into the first of the bar.
 pub fn upright(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
     let table = captured_bass()
+    let bitten = captured_bass_attack()
     let at = bass_notes()
     let rate = SAMPLE_RATE.to_f64()
     let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
@@ -83,35 +113,28 @@ pub fn upright(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
     for e in events {
         if e.midi < LEAD_FROM && e.part < 2 {
             count += 1u64
-            let start = (std.num.max(seconds(e.onset, bpm) + 0.007 * quirk(count * 23), 0.0) * rate).to_u64()
-            let length = seconds(e.dur, bpm)
-            let frames = ((length + 0.12) * rate).to_u64()
+            let start = onset_of(e, bpm, 0.007 * quirk(count * 23))
             let hz = midi_hz(e.midi)
-            let weight = 1.0 + 0.14 * quirk(count * 31)
+            let force = weight_of(e, count)
             if (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 16 == 0 && start > (0.2 * rate).to_u64() {
                 let slide = (0.2 * rate).to_u64()
                 let phase = 0.0f64
+                let noise = count * 31 + 7u64
+                let hair = band(900.0, 1200.0)
                 for i in 0..slide {
                     let part = i.to_f64() / slide.to_f64()
                     phase += hz * std.f64.pow(2.0, 0.0 - 5.0 * (1.0 - part) / 12.0) / rate
-                    let bowed = std.f64.sin(6.283185307179586 * phase) + 0.5 * std.f64.sin(12.566370614359172 * phase) + 0.25 * std.f64.sin(18.84955592153876 * phase)
-                    out[start - slide + i] += (bowed * part * part * 0.16).to_f32()
+                    noise = (noise * 1103515245 + 12345) % 2147483648
+                    let bowed = 0.0f64
+                    for h in 1..8 { bowed += std.f64.sin(6.283185307179586 * phase * h.to_f64()) / h.to_f64() }
+                    let scrape = 0.25 * hair.step(noise.to_f64() / 1073741824.0 - 1.0)
+                    let leaving = std.num.min((1.0 - part) / 0.08, 1.0)
+                    out[start - slide + i] += ((bowed + scrape) * part * part * leaving * 0.1 * force).to_f32()
                 }
             }
-            for i in 0..frames {
-                if start + i >= out.len() { break }
-                let t = i.to_f64() / rate
-                let attack = std.num.min(t / 0.005, 1.0)
-                let release = if t > length { std.num.max(1.0 - (t - length) / 0.12, 0.0) } else { 1.0 }
-                // A plucked string starts a touch sharp and settles.
-                let turn = 6.283185307179586 * hz * (t + 0.00012 * (1.0 - std.f64.pow(2.718281828459045, 0.0 - 25.0 * t)))
-                let sum = 0.0
-                for h in 0..10 {
-                    let ring = std.f64.pow(2.718281828459045, 0.0 - (1.4 + 0.9 * h.to_f64()) * t)
-                    sum += captured_level(table, at, e.midi, h) * ring * std.f64.sin(turn * (h + 1).to_f64())
-                }
-                out[start + i] += (sum * attack * release * weight * 0.2 * (e.level.to_f64() / 100.0)).to_f32()
-            }
+            ring(mut out, start, hz, e.midi, seconds(e.dur, bpm), force
+                Wire { loud: 0.2, touch: 0.012, stiff: 0.00006, dying: 1.2, lasting: 0.35, beating: 2.2, damped: 0.045, seed: count * 73 + 9 }, table, bitten, at)
+            knock(mut out, start, [62.0, 101.0, 158.0, 227.0, 340.0, 560.0], 0.045 * force, 22.0, 2.0, count * 11 + 6)
         }
     }
     out

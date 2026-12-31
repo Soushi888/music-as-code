@@ -102,7 +102,13 @@ async function chapters() {
     const all = play(notation, DIALS[style as keyof typeof DIALS]), whole = await loudness(all)
     const voices = [...new Set(parts.flatMap((p: Part) => (p.voice && !p.text.startsWith("r") ? [p.voice.replace(/\d/, "")] : [])))] as string[]
     const stems: string[] = []
-    for (const voice of voices) stems.push(`${voice} ${(await loudness(play(only(parts, (v) => v.startsWith(voice)), DIALS[style as keyof typeof DIALS]))).lufs.toFixed(0)}`)
+    // A chair is what the mix loses without it: alone, it would not be seated the same way.
+    const dials = DIALS[style as keyof typeof DIALS]
+    for (const voice of voices) {
+      const rest = voice === "lead" ? null : play(only(parts, (v) => !v.startsWith(voice)), dials)
+      const chair = rest ? { ms: 0, left: all.left.map((v, i) => v - (rest.left[i] ?? 0)), right: all.right.map((v, i) => v - (rest.right[i] ?? 0)) } : play(only(parts, (v) => v.startsWith(voice)), dials)
+      stems.push(`${voice} ${(await loudness(chair)).lufs.toFixed(0)}`)
+    }
     const side = db(power(all.left.map((v, i) => (v - all.right[i]) / 2))) - db(power(mono(all)))
     const x = mono(all), end = x.length
     const jump = Math.max(...[0, 1, 2, end - 3, end - 2, end - 1].map((i) => Math.abs(x[i])))

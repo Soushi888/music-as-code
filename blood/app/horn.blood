@@ -137,9 +137,8 @@ fn Horn.follow(mut h: Horn, note: u64, key: i32, hz: f64, phase: f64, tongued: b
     if note != h.note {
         h.note = note
         if tongued { h.turn += 1u64 }
-        let away = hz / midi_hz(key)
-        let start = if away > 1.0718 || away < 0.933 { nearest_key(hz) } else { std.num.max(std.num.min(key, HORN_HIGH), HORN_LOW) }
-        h.start(start, phase, tongued, held, level)
+        // Its own recording, even while a slur or a scoop is still on its way to the pitch.
+        h.start(std.num.max(std.num.min(key, HORN_HIGH), HORN_LOW), phase, tongued, held, level)
     } else if h.readers[h.newest].gain >= 1.0 && (far > 1.36 || far < 0.66) {
         let next = nearest_key(hz)
         if next != h.readers[h.newest].key {

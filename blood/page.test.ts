@@ -20,14 +20,14 @@ function render(piece: string): Int16Array {
   return new Int16Array(wav.buffer, 44, (length - 44) >> 1)
 }
 
-function blow(piece: string, voice: number): Int16Array {
+function blow(piece: string, voice: number, size = 16_000_000): Int16Array {
   const input = new TextEncoder().encode(piece + "\n"), dials = [0, 0, 50, 50, 0, 40, voice]
-  const [from, at, to] = [input.length, dials.length, 16_000_000].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  const [from, at, to] = [input.length, dials.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
   new Uint8Array(engine.memory.buffer).set(input, from)
   new Uint8Array(engine.memory.buffer).set(dials, at)
-  const length = engine.muse_blow(from, input.length, at, dials.length, to, 16_000_000) >>> 0
+  const length = engine.muse_blow(from, input.length, at, dials.length, to, size) >>> 0
   const wav = new Uint8Array(engine.memory.buffer).slice(to, to + length)
-  engine.blood_free(from, input.length); engine.blood_free(at, dials.length); engine.blood_free(to, 16_000_000)
+  engine.blood_free(from, input.length); engine.blood_free(at, dials.length); engine.blood_free(to, size)
   return new Int16Array(wav.buffer, 44, (length - 44) >> 1)
 }
 
@@ -190,3 +190,54 @@ test("with a bank of recordings the saxophone is heard from them, not from the s
   expect(loudness(recorded)).toBeGreaterThan(100)
   expect(loudness(recorded.map((sample, i) => sample - synthetic[i]))).toBeGreaterThan(0.5 * loudness(synthetic))
 }, 60000)
+
+test("a level around the whole phrase is heard, whichever voice plays", () => {
+  const top = (percent: number, voice: number) => blow(`tempo(96) { key(F minor) { level(${percent}) { 5:q 4:e 3:e 1:h } } }`, voice).reduce((most, x) => Math.max(most, Math.abs(x)), 0)
+  for (const voice of [0, 1, 2]) expect(top(100, voice), `voice ${voice}`).toBeGreaterThan(1.8 * top(35, voice))
+}, 60000)
+
+test("the saxophone's own part carries the dynamics", () => {
+  const source: string = toLilyPond("tempo(90) { key(F minor) { level(40) { 5:q 4:q } level(110) { 3:h } } }")
+  const written = source.split("\n").filter((line) => line.includes("% step")).map((line) => /\\(pp|p|mp|mf|f|ff) /.exec(line)?.[1])
+  expect(written).toEqual(["pp", undefined, "ff"])
+})
+
+test("a phrase of two minutes is rendered when the page makes room for it", () => {
+  const long = `tempo(60) { key(F minor) { ${"5:w 3:w ".repeat(15)}} }`
+  expect(loudness(blow(long, 2, 125 * 192_000).slice(-400_000, -200_000))).toBeGreaterThan(100)
+}, 60000)
+
+/** Every note of this bank is a sine, except one key, which also has a strong third harmonic. */
+function bankWithMarkedKey(marked: number): Uint8Array {
+  const frames = 180_000, samples = new Int16Array(BANK_BYTES / 2)
+  for (let slot = 0; slot < samples.length / frames; slot++) {
+    const key = 49 + (slot >> 2), turn = (2 * Math.PI * 440 * 2 ** ((key - 69) / 12)) / 48_000
+    for (let frame = 0; frame < frames; frame++) samples[slot * frames + frame] = 6_000 * (Math.sin(turn * frame) + (key === marked ? Math.sin(3 * turn * frame) : 0))
+  }
+  return new Uint8Array(samples.buffer)
+}
+
+/** How much of a harmonic there is in a tenth of a second of the left channel. */
+function strength(samples: Int16Array, from: number, hz: number): number {
+  let real = 0, imaginary = 0
+  for (let i = 0; i < 4800; i++) {
+    const value = samples[2 * (Math.round(from * 48_000) + i)] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 4800))
+    real += value * Math.cos((2 * Math.PI * hz * i) / 48_000)
+    imaginary += value * Math.sin((2 * Math.PI * hz * i) / 48_000)
+  }
+  return Math.hypot(real, imaginary)
+}
+
+for (const gesture of ["slur", "scoop"]) {
+  test(`a note with !${gesture} is read from its own recording, not from a neighbour's`, () => {
+    const recordings = bankWithMarkedKey(63), dials = Uint8Array.from([0, 0, 0, 50, 0, 0, 0, 0, 0]), size = 16_000_000
+    const text = new TextEncoder().encode(`tempo(60) { F3:q Eb4:h!${gesture} }\n`.replace("F3", gesture === "slur" ? "Db4" : "F3"))
+    const [textAt, dialsAt, bankAt, wavAt] = [text.length, dials.length, recordings.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
+    for (const [bytes, at] of [[text, textAt], [dials, dialsAt], [recordings, bankAt]] as const) new Uint8Array(engine.memory.buffer).set(bytes, at)
+    const length = engine.muse_play(textAt, text.length, dialsAt, dials.length, bankAt, recordings.length, wavAt, size) >>> 0
+    const samples = new Int16Array(new Uint8Array(engine.memory.buffer).slice(wavAt + 44, wavAt + length).buffer)
+    for (const [at, n] of [[textAt, text.length], [dialsAt, dials.length], [bankAt, recordings.length], [wavAt, size]]) engine.blood_free(at, n)
+    const hz = 440 * 2 ** ((63 - 69) / 12)
+    expect(strength(samples, 1.8, 3 * hz)).toBeGreaterThan(0.2 * strength(samples, 1.8, hz))
+  }, 60000)
+}

@@ -116,3 +116,24 @@ test "the alto part is written a major sixth above what sounds, one line per not
     let ly = lilypond(parse("tempo(90) { key(F minor) { { F2:h | 1:e r:e b5:e 1':e } } }")?)?
     assert ly.contains("  d''8 % step 0\n  r8 % step 1\n  aes''8 % step 2\n  d'''8 % step 3\n")
 }
+
+test "every chair of the band is heard, stays in range and has died away at the end" {
+    let r = resolve(parse("tempo(180) { { F2:q | r:q | C5:q | G4:q | C5:q | G3:q | C4:q | F4:q | C2:e C5:e } }")?)?
+    let voices: [Vec<f32>; 6] = [
+        upright(r.events, 180, 1.5), violin(r.events, 180, 1.5), piano(r.events, 180, 1.5)
+        guitar(r.events, 180, 1.5), bandoneon(r.events, 180, 1.5), percussion(r.events, 180, 1.5)
+    ]
+    for v in 0..6 {
+        let top = 0.0f32
+        for x in voices[v] { top = std.num.max(top, std.num.max(x, 0.0f32 - x)) }
+        assert top > 0.02f32 && top < 1.5f32
+        let last = voices[v][voices[v].len() - 1]
+        assert last < 0.001f32 && last > -0.001f32
+    }
+}
+
+test "the band shares one stage without going over it" {
+    let r = resolve(parse("tempo(180) { { F2:q | C5:q | C5:q | G4:q | C5:q | G3:q | C4:q | F4:q | C2:e C5:e } }")?)?
+    let wav = render(r, .Tango(Tone.from_dials([0u8, 0u8, 65u8, 55u8, 0u8, 40u8])), [])?
+    assert wav.len() > 300000
+}

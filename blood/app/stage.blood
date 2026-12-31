@@ -1,0 +1,85 @@
+/// The room everybody plays in: a chair a player, one floor and one ceiling for all of them.
+namespace muse
+
+/// One gain for everything, so that a soft chapter stays softer than a loud one.
+const MASTER: f32 = 0.62f32
+
+pub struct Stage { left: Vec<f32>, right: Vec<f32>, send: Vec<f32> }
+
+pub fn Stage.new(total: f64) -> Stage {
+    let frames = (total * SAMPLE_RATE.to_f64()).to_u64()
+    Stage {
+        left: std.Vec.filled<f32>(frames, 0.0f32)
+        right: std.Vec.filled<f32>(frames, 0.0f32)
+        send: std.Vec.filled<f32>(frames, 0.0f32)
+    }
+}
+
+/// Seats a voice from -1 (left) to 1 (right): the far ear hears it a little softer and up to
+/// half a millisecond later. `wet` is how far back the chair is.
+fn Stage.seat(mut s: Stage, voice: Vec<f32>, gain: f64, side: f64, wet: f64) {
+    let angle = 0.7853981633974483 * (1.0 + side)
+    let l = (gain * 1.41421356 * std.f64.cos(angle)).to_f32()
+    let r = (gain * 1.41421356 * std.f64.sin(angle)).to_f32()
+    let later = (24.0 * std.f64.abs(side)).to_u64()
+    let late_left = if side > 0.0 { later } else { 0u64 }
+    let late_right = if side > 0.0 { 0u64 } else { later }
+    let back = (gain * wet).to_f32()
+    for i in 0..voice.len() {
+        if i + 24 >= s.left.len() { break }
+        s.left[i + late_left] += voice[i] * l
+        s.right[i + late_right] += voice[i] * r
+        s.send[i] += voice[i] * back
+    }
+}
+
+/// Adds the room and writes both channels: first the walls, then eight delays that feed each
+/// other, darker at each turn. Peaks bend instead of breaking, and the end fades to nothing.
+fn Stage.close(mut s: Stage, amount: f64, mut stereo: Vec<f32>) {
+    let sizes: [u64; 8] = [1433, 1693, 1951, 2251, 2549, 2879, 3221, 3557]
+    let walls_left: [u64; 4] = [557, 1103, 1571, 2207]
+    let walls_right: [u64; 4] = [701, 937, 1787, 2423]
+    let lines: Vec<Vec<f32>> = []
+    for d in 0..8 { lines.push(std.Vec.filled<f32>(sizes[d], 0.0f32)) }
+    let dark: [f32; 8] = [0.0f32; 8]
+    let heard: [f32; 8] = [0.0f32; 8]
+    let rumble = 0.0f32
+    let wet = (0.5 * amount).to_f32()
+    let frames = s.left.len()
+    for i in 0..frames {
+        // The lows stay on the stage: a small room only blurs them.
+        rumble += (s.send[i] - rumble) * 0.026f32
+        let x = s.send[i] - rumble
+        let sum = 0.0f32
+        for d in 0..8 {
+            let y = lines[d][i % sizes[d]]
+            dark[d] += (y - dark[d]) * 0.42f32
+            heard[d] = dark[d]
+            sum += dark[d]
+        }
+        let shared = sum * 0.25f32
+        for d in 0..8 { lines[d][i % sizes[d]] = x * 0.35f32 + (heard[d] - shared) * 0.8f32 }
+        let l = heard[0] - heard[2] + heard[4] - heard[6]
+        let r = heard[1] - heard[3] + heard[5] - heard[7]
+        for w in 0..4 {
+            let far = 0.5f32 - 0.09f32 * w.to_f32()
+            if i >= walls_left[w] { l += far * s.send[i - walls_left[w]] }
+            if i >= walls_right[w] { r += far * s.send[i - walls_right[w]] }
+        }
+        let left_over = (frames - i).to_f32() / 12000.0f32
+        let fade = if left_over < 1.0f32 { left_over * left_over } else { 1.0f32 }
+        if i * 2 + 1 < stereo.len() {
+            stereo[i * 2] = held_in((s.left[i] + wet * l) * fade * MASTER)
+            stereo[i * 2 + 1] = held_in((s.right[i] + wet * r) * fade * MASTER)
+        }
+    }
+}
+
+/// Below 0.6 nothing changes; above, the sound leans towards 0.9 and never reaches it.
+fn held_in(x: f32) -> f32 {
+    let size = std.num.max(x, 0.0f32 - x)
+    if size <= 0.6f32 { return x }
+    let over = (size - 0.6f32) / 0.3f32
+    let bent = 0.6f32 + 0.3f32 * over / (1.0f32 + over)
+    if x > 0.0f32 { bent } else { 0.0f32 - bent }
+}

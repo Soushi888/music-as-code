@@ -7,12 +7,13 @@ const RATE = 48000
 const HARMONICS = 20
 
 // General MIDI programs counted from 0; where each is measured, in seconds.
-const INSTRUMENTS = {
+// `stiff`: a thick string sounds its upper partials sharp, more and more.
+const INSTRUMENTS: Record<string, { program: number; notes: number[]; attack: number[]; sustain: number[]; stiff?: number }> = {
   alto: { program: 65, notes: [53, 58, 63, 68, 72], attack: [0, 0.09], sustain: [0.5, 1.3] },
   bandoneon: { program: 23, notes: [52, 57, 62, 67, 72], attack: [0, 0.09], sustain: [0.5, 1.3] },
   bass: { program: 32, notes: [31, 34, 38, 41, 45], attack: [0, 0.09], sustain: [0.15, 0.7] },
   violin: { program: 40, notes: [55, 62, 69, 76, 83], attack: [0, 0.12], sustain: [0.5, 1.3] },
-  piano: { program: 0, notes: [36, 48, 60, 67, 72], attack: [0, 0.06], sustain: [0.1, 0.6] },
+  piano: { program: 0, stiff: 0.0012, notes: [36, 48, 60, 67, 72], attack: [0, 0.06], sustain: [0.1, 0.6] },
   guitar: { program: 27, notes: [48, 55, 60, 67, 72], attack: [0, 0.06], sustain: [0.1, 0.6] },
 }
 
@@ -23,7 +24,7 @@ function midi(program: number, note: number): Uint8Array {
     [..."MTrk"].map((c) => c.charCodeAt(0)), [0, 0, 0, track.length], track))
 }
 
-function harmonics(window: Int16Array, note: number): number[] {
+function harmonics(window: Int16Array, note: number, stiff = 0): number[] {
   const amplitude = (hz: number) => {
     let real = 0, imaginary = 0
     for (let i = 0; i < window.length; i++) {
@@ -34,20 +35,20 @@ function harmonics(window: Int16Array, note: number): number[] {
     return Math.hypot(real, imaginary)
   }
   // A sample is rarely exactly in tune: each harmonic is sought a little around its place.
-  const near = (hz: number) => Math.max(...Array.from({ length: 29 }, (_, i) => amplitude(hz * (1 + (i - 14) * 0.001))))
+  const near = (hz: number, sharp: number) => Math.max(...Array.from({ length: 29 + Math.round(sharp * 1000) }, (_, i) => amplitude(hz * (1 + (i - 14) * 0.001))))
   const base = 440 * 2 ** ((note - 69) / 12)
-  const levels = Array.from({ length: HARMONICS }, (_, h) => (base * (h + 1) < RATE / 2 ? near(base * (h + 1)) : 0))
+  const levels = Array.from({ length: HARMONICS }, (_, h) => (base * (h + 1) < RATE / 2 ? near(base * (h + 1), Math.min((stiff * (h + 1) ** 2) / 2, 0.4 / (h + 1))) : 0))
   const top = Math.max(...levels) || 1
   return levels.map((v) => v / top)
 }
 
-async function captured(program: number, note: number, windows: number[][]): Promise<number[][]> {
+async function captured(program: number, note: number, windows: number[][], stiff?: number): Promise<number[][]> {
   const folder = (await Bun.$`mktemp -d`.text()).trim()
   await Bun.write(`${folder}/note.mid`, midi(program, note))
   await Bun.$`fluidsynth -ni -R 0 -C 0 -r ${RATE} -g 0.6 -F ${folder}/note.wav ${soundfont} ${folder}/note.mid`.quiet()
   const pcm = new Int16Array(await Bun.$`ffmpeg -v error -i ${folder}/note.wav -ac 1 -f s16le -`.arrayBuffer())
   await Bun.$`rm -rf ${folder}`
-  return windows.map(([from, to]) => harmonics(pcm.slice(RATE * from, RATE * to), note))
+  return windows.map(([from, to]) => harmonics(pcm.slice(RATE * from, RATE * to), note, stiff))
 }
 
 const rows = (tables: number[][]) => tables.map((t) => `        [${t.map((v) => v.toFixed(3)).join(", ")}]`).join("\n")
@@ -58,8 +59,8 @@ ${rows(tables)}
 }
 `
 const functions: string[] = []
-for (const [name, { program, notes, attack, sustain }] of Object.entries(INSTRUMENTS)) {
-  const measured = await Promise.all(notes.map((note) => captured(program, note, [attack, sustain])))
+for (const [name, { program, notes, attack, sustain, stiff }] of Object.entries(INSTRUMENTS)) {
+  const measured = await Promise.all(notes.map((note) => captured(program, note, [attack, sustain], stiff)))
   functions.push(`pub fn ${name}_notes() -> [i32; 5] { [${notes.join(", ")}] }\n`)
   functions.push(table(`${name}_attack`, measured.map((m) => m[0])), table(name, measured.map((m) => m[1])))
   console.log(name, measured[2][1].slice(0, 8).map((v) => v.toFixed(2)).join(" "))

@@ -84,6 +84,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
     let leaning = 0.0
     let mood = 0.0
     let mouth = 0.0
+    let rough = 0.0
     let mouthing = 0.0
     for i in 0..frames {
         let t = i.to_f64() / rate
@@ -222,7 +223,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
             if swallowed { shine *= 0.3 }
             let broken: f64 = if has(how, 14u64) { 0.6 } else { 0.0 }
             // Past the last recorded note the highest one is stretched, and its brilliance held back.
-            if line[note].midi > 80 { shine *= std.f64.pow(0.9, (line[note].midi - 80).to_f64()) }
+            if playing && line[note].midi > 80 { shine *= std.f64.pow(0.9, (line[note].midi - 80).to_f64()) }
             // The mouth wanders once the note is placed, not while it speaks.
             let settled = std.num.min(std.num.max((age - 0.12) / 0.4, 0.0), 1.0)
             let soft = 0.85 * std.num.min(std.num.max((0.85 - open) / 0.5, 0.0), 1.0)
@@ -234,11 +235,13 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f
         } }
         noise = (noise * 1103515245 + 12345) % 2147483648
         let hiss = noise.to_f64() / 1073741824.0 - 1.0
+        // A voice is unsteady, not hissing: white noise here would crackle.
+        rough += (hiss - rough) * 0.05
         let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
         // Growl is the voice beating against the reed; flutter-tongue chops the air.
         if has(how, 5u64) {
             // The sung voice sits a minor third below, so the beating follows the note.
-            let sung = std.f64.sin(6.283185307179586 * phase * 0.8409 + 0.5 * hiss + 2.0 * wave)
+            let sung = std.f64.sin(6.283185307179586 * phase * 0.8409 + 2.0 * rough + 2.0 * wave)
             rasp *= 1.0 + 0.55 * sung
         }
         if has(how, 6u64) { rasp *= std.num.min(std.num.max(0.55 + 1.3 * std.f64.sin(6.283185307179586 * 23.0 * t), 0.05), 1.0) }

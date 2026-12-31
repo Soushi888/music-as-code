@@ -20,6 +20,18 @@ fn ns(b: rational.Rational, bpm: i64) -> u64 {
     (b.to_f64() * 60_000_000_000.0 / bpm.to_f64()).to_u64()
 }
 
+/// The saxophone at the loudness it is written. The recordings are all brought to one level
+/// by `bank.ts`; the summed harmonics are not, so they are scaled by their peak.
+fn alto(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f32> {
+    let top = 0.0f64
+    for n in line { top = std.num.max(top, n.level) }
+    let lead = sax_phrase(line, total, tone, bank)
+    if is_horn(bank) {
+        for i in 0..lead.len() { lead[i] *= 1.35f32 }
+    } else { level(mut lead, (0.4 * top + 0.0001).to_f32()) }
+    lead
+}
+
 /// `bank` holds the recorded saxophone, or nothing: then the lead is synthetic.
 pub fn render(r: Resolved, voice: Voice, bank: [u8]) -> Vec<u8> fails { audio.Error } {
     let end: u64 = 0
@@ -36,10 +48,6 @@ pub fn render(r: Resolved, voice: Voice, bank: [u8]) -> Vec<u8> fails { audio.Er
     let played = match voice { .Additive => false, _ => true }
     if played {
         for i in 0..mixed.samples.len() { mixed.samples[i] = 0.0f32 }
-        let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
-        let string = upright(r.events, r.bpm, total)
-        level(mut string, 0.34f32 * loudest(r.events, 0u64, 0u64) + 0.0001f32)
-        add_centred(mut mixed.samples, 0u64, string)
     }
     match voice {
         .Additive => {
@@ -53,27 +61,30 @@ pub fn render(r: Resolved, voice: Voice, bank: [u8]) -> Vec<u8> fails { audio.Er
         }
         .Sax(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
-            let lead = room(sax_phrase(swung(r.events, r.bpm, tone.swing), total, tone, bank), tone.room)
-            // A recording has sharper peaks: it needs more of them to sound as loud.
-            level(mut lead, if is_horn(bank) { 0.58f32 } else { 0.40f32 })
-            add_centred(mut mixed.samples, 0u64, lead)
+            let stage = Stage.new(total)
+            stage.seat(upright(r.events, r.bpm, total), 1.2, 0.12, 0.3)
+            stage.seat(alto(swung(r.events, r.bpm, tone.swing), total, tone, bank), 1.0, -0.06, 0.8)
+            stage.close(tone.room, mut mixed.samples)
         }
         .Tango(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
-            let lead = room(sax_phrase(accented(swung(r.events, r.bpm, 0.0), r.bpm), total, tone, bank), tone.room)
-            level(mut lead, (if is_horn(bank) { 0.46f32 } else { 0.32f32 }) * loudest(r.events, 1u64, 1u64) + 0.0001f32)
-            add_centred(mut mixed.samples, 0u64, lead)
-            quintet(mut mixed.samples, r.events, r.bpm, total, tone.room)
-            let top = 0.0001f32
-            for x in mixed.samples { top = std.num.max(top, std.num.max(x, 0.0f32 - x)) }
-            if top > 0.92f32 { level(mut mixed.samples, 0.92f32) }
+            let stage = Stage.new(total)
+            stage.seat(upright(r.events, r.bpm, total), 1.3, 0.08, 0.3)
+            stage.seat(alto(accented(swung(r.events, r.bpm, 0.0), r.bpm), total, tone, bank), 1.0, -0.05, 0.75)
+            quintet(mut stage, r.events, r.bpm, total)
+            stage.close(tone.room, mut mixed.samples)
         }
         .Reed(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
+            let string = upright(r.events, r.bpm, total)
+            level(mut string, 0.34f32 * loudest(r.events, 0u64, 0u64) + 0.0001f32)
+            add_centred(mut mixed.samples, 0u64, string)
             let dry = blow(swung(r.events, r.bpm, tone.swing), total, tone)
             body(mut dry, tone.bright)
             let lead = room(dry, tone.room)
-            level(mut lead, 0.42f32)
+            let top = 0u64
+            for e in r.events { if is_lead(e) { top = std.num.max(top, e.level) } }
+            level(mut lead, (0.0042 * top.to_f64() + 0.0001).to_f32())
             add_centred(mut mixed.samples, 0u64, lead)
         }
     }

@@ -116,16 +116,16 @@ async function loadBank() {
 let worker, asked = 0, sound = "synthetic", wished = "recorded", bankReady
 const waiting = new Map()
 let queue = Promise.resolve()
-/** One phrase at a time; one that nobody waits for any more is not rendered at all (undefined). */
-function render(notation) {
+/** One phrase of so many seconds at a time; one that nobody waits for any more is not rendered at all (undefined). */
+function render(notation, seconds) {
   const turn = generation
-  return (queue = queue.then(() => (turn === generation ? work(notation) : undefined)))
+  return (queue = queue.then(() => (turn === generation ? work(notation, seconds) : undefined)))
 }
 
-function work(notation) {
+function work(notation, seconds) {
   return new Promise((done) => {
     waiting.set(++asked, done)
-    worker.postMessage({ id: asked, notation, recorded: sound === "recorded", sound: [...SOUNDS[style], +$("fancy").value, +$("take").value] })
+    worker.postMessage({ id: asked, notation, seconds, recorded: sound === "recorded", sound: [...SOUNDS[style], +$("fancy").value, +$("take").value] })
   })
 }
 
@@ -135,15 +135,16 @@ async function renderer() {
     if (data.wasm) return (started = WebAssembly.instantiate(data.wasm, {}).then(({ instance }) => { engine = instance.exports; engine.__wasm_call_ctors?.() }))
     await started
     if (data.bank) return keep(data.bank)
-    self.postMessage({ id: data.id, wav: synth(data.notation, data.sound, data.recorded) })
+    self.postMessage({ id: data.id, wav: synth(data.notation, data.seconds, data.sound, data.recorded) })
   }
   // The recordings stay in the engine's memory for as long as the page lives.
   function keep(bytes) {
     bank = { at: engine.blood_alloc(bytes.length, 16) >>> 0, length: bytes.length }
     new Uint8Array(engine.memory.buffer).set(bytes, bank.at)
   }
-  function synth(notation, SOUND, recorded) {
-  const input = new TextEncoder().encode(notation + "\n"), size = 16_000_000
+  // Stereo, 16 bits at 48 kHz, with room for the last note to die away.
+  function synth(notation, seconds, SOUND, recorded) {
+  const input = new TextEncoder().encode(notation + "\n"), size = Math.ceil((seconds + 5) * 192_000)
   const [from, at, to] = [input.length, SOUND.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
   new Uint8Array(engine.memory.buffer).set(input, from)
   new Uint8Array(engine.memory.buffer).set(SOUND, at)
@@ -168,7 +169,7 @@ async function prepare() {
     if (!answer.ok) throw new Error(answer.status === 400 ? "je ne comprends pas cette phrase" : `le serveur répond ${answer.status}`)
     const { notation, parts, bpm, bars, events, name } = await answer.json()
     await bankReady
-    const voiced = sound, wav = await render(notation)
+    const voiced = sound, wav = await render(notation, (bars * 4 * 60) / bpm)
     if (!wav) return
     const buffer = await audio.decodeAudioData(wav.buffer)
     if (turn !== generation) return
@@ -414,7 +415,7 @@ async function voice(name, remember = true) {
   if (next) { chapter = next.chapter; next = undefined }
   if (!phrase) return
   $("status").textContent = `${phrase.name ?? "La phrase"} reprend, ${VOICES[name]}…`
-  const wav = await render(phrase.notation)
+  const wav = await render(phrase.notation, phrase.seconds)
   if (!wav) return
   const buffer = await audio.decodeAudioData(wav.buffer)
   if (turn !== generation || mine !== swap || phrase !== current) return
