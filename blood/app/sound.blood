@@ -1,26 +1,56 @@
-/// Events to a WAV through `pkg/audio`.
+/// Events to a WAV: the bass through `pkg/audio`, the saxophone by our own voices.
 namespace muse
+
+/// Notes from D3 up are the saxophone; the bass lives below.
+const LEAD_FROM: i32 = 50
+
+pub enum Voice { Additive, Sax(Tone), Reed(Tone) }
+
+/// Scales a voice so its peak sits at `peak`, whatever the dials did to it.
+fn level(mut samples: Vec<f32>, peak: f32) {
+    let top = 0.0001f32
+    for x in samples { top = std.num.max(top, std.num.max(x, 0.0f32 - x)) }
+    for i in 0..samples.len() { samples[i] *= peak / top }
+}
 
 fn ns(b: rational.Rational, bpm: i64) -> u64 {
     (b.to_f64() * 60_000_000_000.0 / bpm.to_f64()).to_u64()
 }
 
-pub fn render(r: Resolved) -> Vec<u8> fails { audio.Error } {
+pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
     let end: u64 = 0
     for e in r.events { end = std.num.max(end, ns(e.onset.add(e.dur), r.bpm)) }
     let sc = audio.Score.new(audio.Groove.straight(r.bpm.to_f64()), audio.Key.minor(5), end + 1_500_000_000)
     let bass = audio.Rack.warm_analog_sub()
     for e in r.events {
-        if e.midi < 58 {
+        if e.midi < LEAD_FROM {
             sc.bass_note_ns(bass, ns(e.onset, r.bpm), ns(e.dur, r.bpm), e.midi.to_f32(), 0.8, 0.0)
         }
     }
     let mixed = sc.bounce(audio.KitBank.empty())
-    for e in r.events {
-        if e.midi >= 58 {
-            let note = sax_note(e.midi, seconds(e.dur, r.bpm))
-            let start = (seconds(e.onset, r.bpm) * SAMPLE_RATE.to_f64()).to_u64()
-            add_centred(mut mixed.samples, start, note)
+    match voice {
+        .Additive => {
+            for e in r.events {
+                if e.midi >= LEAD_FROM {
+                    let note = sax_note(e.midi, seconds(e.dur, r.bpm))
+                    let start = (seconds(e.onset, r.bpm) * SAMPLE_RATE.to_f64()).to_u64()
+                    add_centred(mut mixed.samples, start, note)
+                }
+            }
+        }
+        .Sax(tone) => {
+            let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
+            let lead = room(sax_phrase(swung(r.events, r.bpm, tone.swing), total, tone), tone.room)
+            level(mut lead, 0.40f32)
+            add_centred(mut mixed.samples, 0u64, lead)
+        }
+        .Reed(tone) => {
+            let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
+            let dry = blow(swung(r.events, r.bpm, tone.swing), total, tone)
+            body(mut dry, tone.bright)
+            let lead = room(dry, tone.room)
+            level(mut lead, 0.42f32)
+            add_centred(mut mixed.samples, 0u64, lead)
         }
     }
     audio.encode_wav_i16(mixed)?

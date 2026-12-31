@@ -20,6 +20,10 @@
   #sheet svg { width: 100%; height: auto; display: block; color: #141113; }
   #sheet a.now, #sheet a.now * { fill: var(--red); color: var(--red); }
   button.go.alt { background: #373034; }
+  #dials label { display: flex; flex-direction: column; font-size: 13px; }
+  #presets button { background: var(--cell); color: var(--ink); border: 0; border-radius: 6px; padding: 6px 12px; margin-right: 6px; cursor: pointer; }
+  #presets button.on { background: var(--red); }
+  select { background: var(--cell); color: var(--ink); border: 0; border-radius: 6px; padding: 6px; }
   pre { background: var(--cell); padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
 </style>
 <main>
@@ -33,6 +37,11 @@
     <label><input id="echo" type="checkbox"> À toi : deux mesures de basse seule</label>
   </div>
   <div class="bar"><label>Recaler l'image sur le son <input id="lag" type="range" min="0" max="1000" step="20" value="600"> <output id="lagv">600</output> ms</label><strong id="counting"></strong></div>
+  <div class="bar" id="sound">
+    <label>Son <select id="voice"><option value="sax">Sax</option><option value="add">Premier essai</option><option value="reed">Anche simulée (expérimentale)</option></select></label>
+    <span id="presets"></span>
+  </div>
+  <div class="bar" id="dials"></div>
   <div id="sheet" aria-label="Partition pour sax alto"></div>
   <div id="grid"></div>
   <p id="status"></p>
@@ -111,6 +120,46 @@ function call(name, piece, size) {
   return result
 }
 
+// The six dials of the reed, in the order `Tone.from_dials` reads them.
+const DIALS = ["Souffle", "Grain", "Vibrato", "Éclat", "Swing", "Salle"]
+const PRESETS = { "Velours": [35, 0, 50, 25, 30, 45], "Club": [30, 0, 40, 50, 40, 30], "Saigne": [50, 60, 35, 70, 30, 25], "Sec": [15, 0, 0, 45, 0, 0] }
+const dials = () => DIALS.map((_, i) => +$(`dial${i}`).value)
+const markPreset = () => document.querySelectorAll("#presets button").forEach((b) => b.classList.toggle("on", String(PRESETS[b.textContent]) === String(dials())))
+const remember = () => store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked, lag: $("lag").value, voice: $("voice").value, dials: dials() })
+
+function turn(values) {
+  values.forEach((v, i) => { $(`dial${i}`).value = v })
+  markPreset(); changed()
+}
+
+function instrument(saved) {
+  DIALS.forEach((name, i) => {
+    const label = document.createElement("label")
+    label.innerHTML = `${name}<input id="dial${i}" type="range" min="0" max="100" value="${(saved?.dials ?? PRESETS.Club)[i]}">`
+    $("dials").append(label)
+    label.querySelector("input").onchange = () => { markPreset(); changed() }
+  })
+  for (const [name, values] of Object.entries(PRESETS)) {
+    $("presets").append(Object.assign(document.createElement("button"), { textContent: name, onclick: () => turn(values) }))
+  }
+  if (saved?.voice && saved.voice !== "reed") $("voice").value = saved.voice
+  $("voice").onchange = changed
+  markPreset()
+}
+
+// The reed takes the dials as a second input; the old voice takes the notation alone.
+function sound() {
+  if ($("voice").value === "add") return call("muse_render", text(), 16_000_000)
+  const input = enc.encode(text() + "\n"), knobs = Uint8Array.from([...dials(), $("voice").value === "reed" ? 1 : 0]), size = 16_000_000
+  const [from, at, to] = [input.length, knobs.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  new Uint8Array(engine.memory.buffer).set(knobs, at)
+  const length = engine.muse_blow(from, input.length, at, knobs.length, to, size) >>> 0
+  const result = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(at, knobs.length); engine.blood_free(to, size)
+  return result
+}
+
 function cells() {
   document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("on", grid[+c.dataset.step] === +c.dataset.row))
 }
@@ -134,7 +183,7 @@ const text = () => score(grid, +$("bpm").value, $("echo").checked)
 
 async function start(fresh) {
   const turn = ++playing
-  const wav = call("muse_render", text(), 16_000_000)
+  const wav = sound()
   if (!wav.length) { $("status").textContent = "Le moteur n'a rien rendu."; return }
   const first = !audio
   audio ??= new AudioContext()
@@ -164,7 +213,7 @@ function stop() { playing++; source?.stop(); source = undefined; $("play").textC
 function changed() {
   $("bpmv").textContent = $("bpm").value
   $("text").textContent = text()
-  store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked, lag: $("lag").value })
+  remember()
   clearTimeout(pending)
   pending = setTimeout(() => { engrave(); if (source) start(false) }, 250)
 }
@@ -187,12 +236,12 @@ $("lagv").textContent = $("lag").value
   const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
   engine = (await WebAssembly.instantiate(bytes, {})).instance.exports
   engine.__wasm_call_ctors?.()
-  draw(); changed()
+  instrument(saved); draw(); changed()
   $("play").onclick = () => (source ? stop() : start(true))
   $("new").onclick = phrase
   $("bpm").oninput = changed
   $("echo").onchange = changed
-  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked, lag: $("lag").value }) }
+  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; remember() }
   follow()
 })()
 </script>

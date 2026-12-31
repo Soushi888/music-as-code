@@ -36,3 +36,61 @@ pub fn sax_note(midi: i32, seconds: f64) -> Vec<f32> {
     }
     out
 }
+
+/// The captured alto, played as a phrase: its harmonics open with the attack, and the line
+/// carries into a slur, swings and growls.
+pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
+    let table = captured_alto()
+    let levels: [f64; 20] = [0.0; 20]
+    let loaded = 0
+    let rate = SAMPLE_RATE.to_f64()
+    let frames = (total * rate).to_u64()
+    let out: Vec<f32> = []
+    let note = 0u64
+    let hz = 0.0
+    let level = 0.0
+    let open = 0.0
+    let phase = 0.0
+    let noise = 7u64
+    let tilt = 0.82 + 0.36 * tone.bright
+    for i in 0..frames {
+        let t = i.to_f64() / rate
+        while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
+        let playing = line.len() > 0 && t >= line[note].start && t < line[note].start + line[note].seconds
+        let age = if playing { t - line[note].start } else { 0.0 }
+        let wanted = 0.0
+        if playing {
+            let slurred = note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.01
+            let tongued = !slurred || (note % 2 == 0)
+            let touch = if tongued { 0.35 + 0.65 * std.num.min(age / 0.03, 1.0) } else { 1.0 }
+            let last = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.01
+            let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.06, 1.0) } else { 1.0 }
+            wanted = touch * fall
+            let scoop = if slurred { 0.0 } else { std.num.max(1.0 - age / 0.06, 0.0) * 0.35 }
+            let target = midi_hz(line[note].midi) * std.f64.pow(2.0, (0.0 - scoop) / 12.0)
+            hz = if slurred { hz + (target - hz) * 0.008 } else { target }
+        }
+        level += (wanted - level) * (if wanted > level { 0.004 } else { 0.002 })
+        // The high harmonics arrive a little after the note: the reed takes time to open.
+        open += (wanted - open) * 0.0012
+        let late = std.num.min(std.num.max((age - 0.18) / 0.25, 0.0), 1.0)
+        let depth = 0.015 * tone.vibrato * late
+        phase += hz * (1.0 + depth * std.f64.sin(6.283185307179586 * 5.2 * t)) / rate
+        if playing && line[note].midi != loaded {
+            loaded = line[note].midi
+            for h in 0..20 { levels[h] = captured_level(table, loaded, h) }
+        }
+        let sum = 0.0
+        let shade = tilt * (0.7 + 0.3 * open)
+        let weight = 1.0
+        for h in 0..20 {
+            sum += levels[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
+            weight *= shade
+        }
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let hiss = noise.to_f64() / 1073741824.0 - 1.0
+        let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
+        out.push(((sum * 0.11 * rasp + hiss * (0.002 + 0.03 * tone.breath)) * level).to_f32())
+    }
+    out
+}

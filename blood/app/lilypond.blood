@@ -20,7 +20,7 @@ fn note_name(midi: i32) -> str {
 fn eighth_line(events: Vec<Event>, step: i64) -> str {
     let onset = beats(step, 2)
     for e in events {
-        if e.midi >= 58 && e.onset == onset { return "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}8 % step $step\n" }
+        if e.midi >= LEAD_FROM && e.onset == onset { return "  ${note_name(e.midi + ALTO_WRITTEN_ABOVE)}8 % step $step\n" }
     }
     "  r8 % step $step\n"
 }
