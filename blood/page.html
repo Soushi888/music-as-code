@@ -32,6 +32,7 @@
     <label>Tempo <input id="bpm" type="range" min="60" max="160" value="96"> <output id="bpmv">96</output></label>
     <label><input id="echo" type="checkbox"> À toi : deux mesures de basse seule</label>
   </div>
+  <div class="bar"><label>Recaler l'image sur le son <input id="lag" type="range" min="0" max="1000" step="20" value="600"> <output id="lagv">600</output> ms</label><strong id="counting"></strong></div>
   <div id="sheet" aria-label="Partition pour sax alto"></div>
   <div id="grid"></div>
   <p id="status"></p>
@@ -64,16 +65,30 @@ async function engrave() {
   }
 }
 
+// A headset that sleeps on silence eats the first sound: a faint hiss wakes it first.
+const WAKE = 0.6
+function hum() {
+  const noise = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate)
+  noise.getChannelData(0).forEach((_, i, data) => { data[i] = (Math.random() - 0.5) * 0.0006 })
+  const floor = audio.createBufferSource()
+  floor.buffer = noise; floor.loop = true; floor.connect(audio.destination); floor.start()
+}
+
+// What the screen shows must wait for the sound to reach the ears. 600 ms was measured on
+// Soushi's Bluetooth headset (screen recording, 2026-12-31); the dial has the last word.
+const lag = () => +$("lag").value / 1000
+
 // Four clicks before the first note, so a sight reader can breathe in.
 function countIn(beat) {
   for (let i = 0; i < 4; i++) {
-    const tone = audio.createOscillator(), level = audio.createGain(), at = audio.currentTime + i * beat
+    const tone = audio.createOscillator(), level = audio.createGain(), at = audio.currentTime + WAKE + i * beat
     tone.frequency.value = i ? 900 : 1300
     level.gain.setValueAtTime(0.25, at); level.gain.exponentialRampToValueAtTime(0.001, at + 0.06)
     tone.connect(level).connect(audio.destination); tone.start(at); tone.stop(at + 0.07)
   }
-  return 4 * beat
+  return WAKE + 4 * beat
 }
+
 
 // Steps and leaps inside the eight notes, with room to breathe at the end.
 function phrase() {
@@ -121,8 +136,10 @@ async function start(fresh) {
   const turn = ++playing
   const wav = call("muse_render", text(), 16_000_000)
   if (!wav.length) { $("status").textContent = "Le moteur n'a rien rendu."; return }
+  const first = !audio
   audio ??= new AudioContext()
   await audio.resume()
+  if (first) hum()
   const rendered = await audio.decodeAudioData(wav.buffer)
   loopLength = (($("echo").checked ? 16 : 8) * 60) / +$("bpm").value
   const frames = Math.round(loopLength * rendered.sampleRate)
@@ -147,20 +164,24 @@ function stop() { playing++; source?.stop(); source = undefined; $("play").textC
 function changed() {
   $("bpmv").textContent = $("bpm").value
   $("text").textContent = text()
-  store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked })
+  store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked, lag: $("lag").value })
   clearTimeout(pending)
   pending = setTimeout(() => { engrave(); if (source) start(false) }, 250)
 }
 
 function follow() {
-  const step = source && audio.currentTime >= startedAt ? Math.floor(((audio.currentTime - startedAt) % loopLength) / (30 / +$("bpm").value)) : -1
+  const heard = source ? audio.currentTime - lag() - startedAt : -1
+  const step = heard >= 0 ? Math.floor((heard % loopLength) / (30 / +$("bpm").value)) : -1
   document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("now", +c.dataset.step === step))
   document.querySelectorAll("#sheet a[data-step]").forEach((a) => a.classList.toggle("now", +a.dataset.step === step))
+  const beats = source ? Math.floor((heard + 4 * (60 / +$("bpm").value)) / (60 / +$("bpm").value)) : -1
+  $("counting").textContent = heard < 0 && beats >= 0 && $("count").checked ? `${beats + 1}` : ""
   requestAnimationFrame(follow)
 }
 
 const saved = store.load()
-if (saved) { grid.splice(0, 16, ...saved.grid); $("bpm").value = saved.bpm; $("echo").checked = saved.echo }
+if (saved) { grid.splice(0, 16, ...saved.grid); $("bpm").value = saved.bpm; $("echo").checked = saved.echo; if (saved.lag) $("lag").value = saved.lag }
+$("lagv").textContent = $("lag").value
 
 ;(async () => {
   const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
@@ -171,6 +192,7 @@ if (saved) { grid.splice(0, 16, ...saved.grid); $("bpm").value = saved.bpm; $("e
   $("new").onclick = phrase
   $("bpm").oninput = changed
   $("echo").onchange = changed
+  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked, lag: $("lag").value }) }
   follow()
 })()
 </script>
