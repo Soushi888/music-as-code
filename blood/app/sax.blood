@@ -70,6 +70,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
     let noise = 7u64
     let tilt = 0.86 + 0.28 * tone.bright
     // Breath is air through a mouthpiece: a band around 2 kHz, never a full hiss.
+    let swallowed = false
     let air = formant(1900.0, 1300.0)
     let chiff = formant(1200.0, 700.0)
     let now: [f64; 20] = [0.0; 20]
@@ -98,7 +99,8 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.09, 1.0) } else { 1.0 }
             // The arc of the phrase, then the note's own weight.
             let arc = 0.68 + 0.42 * std.f64.sin(3.141592653589793 * std.num.min(t / finish, 1.0))
-            let ghost = if free && line[note].seconds < 0.34 && quirk(own + 6) < 1.1 * fancy - 1.0 { 0.6 } else { 1.0 }
+            let ghost: f64 = if free && line[note].seconds < 0.34 && quirk(own + 6) < 1.1 * fancy - 1.0 { 0.3 } else { 1.0 }
+            swallowed = has(how, 10u64) || ghost < 1.0
             let swell = 1.0 + 0.14 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
             let surge = 1.0 + 0.35 * line[note].drama * std.num.min(age / line[note].seconds, 1.0)
             dynamic = arc * ghost * line[note].accent * line[note].level * (1.0 + 0.1 * quirk(own + 1))
@@ -106,7 +108,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             // sforzando-piano: struck hard, then held back and let grow.
             if has(how, 8u64) { wanted *= if age < 0.09 { 1.7 } else { 0.35 + 0.65 * through * through } }
             if has(how, 9u64) { wanted *= 0.25 + 1.35 * through }
-            if has(how, 10u64) { wanted *= 0.3 }
+            if has(how, 10u64) { wanted *= 0.2 }
             if has(how, 7u64) { wanted *= 0.65 }
             if has(how, 13u64) { wanted *= 1.8 * std.f64.pow(2.0, 0.0 - age / 0.03) }
             if has(how, 1u64) { wanted *= std.num.min(left / 0.25, 1.0) }
@@ -131,7 +133,8 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
                 let way = std.num.max((through - 0.35) / 0.65, 0.0)
                 bent += way * (line[note + 1].midi - line[note].midi).to_f64()
             }
-            let target = midi_hz(line[note].midi + grace) * std.f64.pow(2.0, (cents / 100.0 + bent - scoop - drop) / 12.0)
+            let sag: f64 = if swallowed { 0.25 } else { 0.0 }
+            let target = midi_hz(line[note].midi + grace) * std.f64.pow(2.0, (cents / 100.0 + bent - sag - scoop - drop) / 12.0)
             let glide: f64 = if written { 0.02 } else if tongued { 0.01 } else { 0.003 }
             hz = if hz == 0.0 || !touching { target } else { hz + (target - hz) * glide }
         }
@@ -161,7 +164,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let sum = 0.0
         let shade = tilt * (0.55 + 0.4 * std.num.min(open, 1.3) + 0.06 * wave * late)
         if has(how, 7u64) { shade *= 0.45 }
-        if has(how, 10u64) { shade *= 0.7 }
+        if swallowed { shade *= 0.4 }
         if has(how, 5u64) || has(how, 14u64) { shade *= 1.18 }
         // The altissimo is thin: few partials are left up there.
         if playing && line[note].midi >= 81 { shade *= 0.7 }
