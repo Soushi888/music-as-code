@@ -1,0 +1,89 @@
+/// Prints a tree in the notation of `docs/NOTATION.md` (one line; layout carries no meaning).
+namespace muse
+
+fn repeat(mut out: str, s: str, n: i32) { for _i in 0..n { out.push(s) } }
+
+fn show_pitch(mut out: str, p: Pitch) {
+    match p {
+        .Chromatic { letter, acc, octave } => {
+            out.push_byte(letter)
+            if acc < 0 { repeat(mut out, "b", 0 - acc) } else { repeat(mut out, "#", acc) }
+            out.push("$octave")
+        }
+        .Degree { alter, number, shift } => {
+            if alter < 0 { repeat(mut out, "b", 0 - alter) } else { repeat(mut out, "#", alter) }
+            out.push("$number")
+            if shift < 0 { repeat(mut out, ",", 0 - shift) } else { repeat(mut out, "'", shift) }
+        }
+    }
+}
+
+fn show_dur(d: rational.Rational) -> str {
+    let names: [(str, i64, i64); 18] = [
+        ("w", 4, 1), ("h", 2, 1), ("q", 1, 1), ("e", 1, 2), ("s", 1, 4), ("t", 1, 8),
+        ("w.", 6, 1), ("h.", 3, 1), ("q.", 3, 2), ("e.", 3, 4), ("s.", 3, 8), ("t.", 3, 16),
+        ("w3", 8, 3), ("h3", 4, 3), ("q3", 2, 3), ("e3", 1, 3), ("s3", 1, 6), ("t3", 1, 12),
+    ]
+    for i in 0..18 {
+        if beats(names[i].1, names[i].2) == d { return names[i].0.clone() }
+    }
+    d.to_ratio_str()
+}
+
+fn show_control(c: Control) -> str {
+    match c {
+        .Key { letter, acc, minor } => {
+            let s = "key("
+            s.push_byte(letter)
+            if acc < 0 { repeat(mut s, "b", 0 - acc) } else { repeat(mut s, "#", acc) }
+            s.push(if minor { " minor)" } else { " major)" })
+            s
+        }
+        .Tempo { bpm } => "tempo($bpm)"
+        .Time { num, den } => "time($num/$den)"
+        .Transpose { n } => "transpose($n)"
+        .Diatonic { n } => "transpose_diatonic($n)"
+    }
+}
+
+fn show_into(mut out: str, m: Music, nested: bool) {
+    match m {
+        .Note { pitch, dur } => {
+            show_pitch(mut out, pitch)
+            out.push(":")
+            out.push(show_dur(dur))
+        }
+        .Rest { dur } => {
+            out.push("r:")
+            out.push(show_dur(dur))
+        }
+        .Seq { items } => {
+            if nested { out.push("(") }
+            for i in 0..items.len() {
+                if i > 0 { out.push(" ") }
+                show_into(mut out, items[i], true)
+            }
+            if nested { out.push(")") }
+        }
+        .Par { items } => {
+            out.push("{ ")
+            for i in 0..items.len() {
+                if i > 0 { out.push(" | ") }
+                show_into(mut out, items[i], false)
+            }
+            out.push(" }")
+        }
+        .Modify { control, body } => {
+            out.push(show_control(control))
+            out.push(" { ")
+            show_into(mut out, body, false)
+            out.push(" }")
+        }
+    }
+}
+
+pub fn Music.notation(m: Music) -> str {
+    let out = ""
+    show_into(mut out, m, false)
+    out
+}

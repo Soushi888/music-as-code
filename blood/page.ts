@@ -1,0 +1,7 @@
+/** Builds the saxophone practice page: the Blood module inlined, the grid turned into `.muse` text. */
+const here = import.meta.dir
+const wasm = Buffer.from(await Bun.file(`${here}/muse.wasm`).arrayBuffer()).toString("base64")
+const template = await Bun.file(`${here}/page.html`).text()
+const out = process.argv[2] ?? `${here}/sax.html`
+await Bun.write(out, template.replace("__WASM__", wasm).replace("__SCORE__", await Bun.file(`${here}/score.js`).text()))
+console.log(out)

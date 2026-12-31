@@ -1,0 +1,189 @@
+/// Recursive-descent parser for the MuseCode notation. Errors carry line and column.
+namespace muse
+
+@derive(Eq, Show)
+pub enum ParseError { At { line: u64, col: u64, expected: str } }
+
+pub struct Parser { src: Vec<u8>, pos: u64 = 0 }
+
+fn Parser.peek(p: Parser) -> u8 { if p.pos < p.src.len() { p.src[p.pos] } else { 0 } }
+fn Parser.at(p: Parser, k: u64) -> u8 { if p.pos + k < p.src.len() { p.src[p.pos + k] } else { 0 } }
+
+fn Parser.error(p: Parser, expected: str) -> ParseError {
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..p.pos {
+        if p.src[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+    }
+    ParseError.At { line, col, expected: expected.clone() }
+}
+
+fn Parser.ws(mut p: Parser) {
+    while p.peek() == ' ' || p.peek() == '\n' || p.peek() == '\t' || p.peek() == '\r' { p.pos += 1 }
+}
+
+fn Parser.eat(mut p: Parser, c: u8, name: str) fails { ParseError } {
+    if p.peek() != c { fail p.error(name) }
+    p.pos += 1
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn Parser.int(mut p: Parser) -> i64 fails { ParseError } {
+    let neg = p.peek() == '-'
+    if neg { p.pos += 1 }
+    if !is_digit(p.peek()) { fail p.error("a number") }
+    let n: i64 = 0
+    while is_digit(p.peek()) && n < 100_000_000 {
+        n = n * 10 + (p.peek() - '0').to_i64()
+        p.pos += 1
+    }
+    if neg { 0 - n } else { n }
+}
+
+fn Parser.accidental(mut p: Parser) -> i32 {
+    let acc: i32 = 0
+    while p.peek() == 'b' { acc -= 1; p.pos += 1 }
+    while p.peek() == '#' { acc += 1; p.pos += 1 }
+    acc
+}
+
+fn Parser.word(mut p: Parser) -> str {
+    let w = ""
+    while (p.peek() >= 'a' && p.peek() <= 'z') || p.peek() == '_' {
+        w.push_byte(p.peek())
+        p.pos += 1
+    }
+    w
+}
+
+fn Parser.pitch(mut p: Parser) -> Pitch fails { ParseError } {
+    let c = p.peek()
+    if c >= 'A' && c <= 'G' {
+        p.pos += 1
+        let acc = p.accidental()
+        return .Chromatic { letter: c, acc, octave: p.int()?.to_i32() }
+    }
+    let alter = p.accidental()
+    if !is_digit(p.peek()) { fail p.error("a pitch: C4, b3, 5") }
+    let number = p.int()?.to_i32()
+    let shift: i32 = 0
+    while p.peek() == '\'' { shift += 1; p.pos += 1 }
+    while p.peek() == ',' { shift -= 1; p.pos += 1 }
+    .Degree { alter, number, shift }
+}
+
+fn Parser.dur(mut p: Parser) -> rational.Rational fails { ParseError } {
+    if is_digit(p.peek()) {
+        let n = p.int()?
+        p.eat('/', "'/' in a fraction")?
+        let d = p.int()?
+        if d <= 0 { fail p.error("a positive denominator") }
+        return beats(n, d)
+    }
+    let base = match p.peek() {
+        'w' => beats(4, 1)
+        'h' => beats(2, 1)
+        'q' => beats(1, 1)
+        'e' => beats(1, 2)
+        's' => beats(1, 4)
+        't' => beats(1, 8)
+        _ => fail p.error("a duration: w h q e s t")
+    }
+    p.pos += 1
+    if p.peek() == '3' { p.pos += 1; return base.mul(beats(2, 3)) }
+    if p.peek() == '.' && p.at(1) == '.' { p.pos += 2; return base.mul(beats(7, 4)) }
+    if p.peek() == '.' { p.pos += 1; return base.mul(beats(3, 2)) }
+    base
+}
+
+fn Parser.control(mut p: Parser) -> Control fails { ParseError } {
+    let w = p.word()
+    if w == "key" {
+        p.eat('(', "'('")?
+        let letter = p.peek()
+        if letter < 'A' || letter > 'G' { fail p.error("a tonic: A..G") }
+        p.pos += 1
+        let acc = p.accidental()
+        p.ws()
+        let mode = p.word()
+        if mode != "minor" && mode != "major" { fail p.error("major or minor") }
+        p.eat(')', "')'")?
+        return .Key { letter, acc, minor: mode == "minor" }
+    }
+    if w != "tempo" && w != "time" && w != "transpose" && w != "transpose_diatonic" {
+        fail p.error("a control: key, tempo, time, transpose")
+    }
+    p.eat('(', "'('")?
+    let n = p.int()?
+    let c: Control = if w == "tempo" {
+        Control.Tempo { bpm: n }
+    } else if w == "time" {
+        p.eat('/', "'/'")?
+        Control.Time { num: n, den: p.int()? }
+    } else if w == "transpose" {
+        Control.Transpose { n: n.to_i32() }
+    } else {
+        Control.Diatonic { n: n.to_i32() }
+    }
+    p.eat(')', "')'")?
+    c
+}
+
+fn Parser.element(mut p: Parser) -> Music fails { ParseError } {
+    let c = p.peek()
+    if c == 'r' && p.at(1) == ':' {
+        p.pos += 2
+        return .Rest { dur: p.dur()? }
+    }
+    if c == '(' {
+        p.pos += 1
+        let body = p.seq()?
+        p.eat(')', "')'")?
+        return .Seq { items: body }
+    }
+    if c == '{' {
+        p.pos += 1
+        let voices: Vec<Music> = [one(p.seq()?)]
+        while p.peek() == '|' {
+            p.pos += 1
+            voices.push(one(p.seq()?))
+        }
+        p.eat('}', "'|' or '}'")?
+        return .Par { items: voices }
+    }
+    if (c == 'k' || c == 't') {
+        let control = p.control()?
+        p.ws()
+        p.eat('{', "'{'")?
+        let body = one(p.seq()?)
+        p.eat('}', "'}'")?
+        return .Modify { control, body: body }
+    }
+    let pitch = p.pitch()?
+    p.eat(':', "':' then a duration")?
+    .Note { pitch, dur: p.dur()? }
+}
+
+/// A one-element sequence is the element itself: the parser never builds `Seq([x])`.
+fn one(move items: Vec<Music>) -> Music {
+    if items.len() == 1 { return items.pop() catch { _ => Music.Seq { items: [] } } }
+    .Seq { items }
+}
+
+fn Parser.seq(mut p: Parser) -> Vec<Music> fails { ParseError } {
+    let items: Vec<Music> = []
+    p.ws()
+    while p.peek() != 0 && p.peek() != '|' && p.peek() != '}' && p.peek() != ')' {
+        items.push(p.element()?)
+        p.ws()
+    }
+    items
+}
+
+pub fn parse(text: str) -> Music fails { ParseError } {
+    let p = Parser { src: std.bytes.of_str(text) }
+    let m = one(p.seq()?)
+    if p.pos < p.src.len() { fail p.error("the end of the piece") }
+    m
+}

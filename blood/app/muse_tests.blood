@@ -1,0 +1,113 @@
+namespace muse
+
+pub fn tango_text() -> str {
+    """
+    tempo(96) { time(4/4) { key(F minor) {
+      { G3:e. G3:s G3:e G3:e G3:q G3:q | r:q r:q. | 5:q b5:e 4:e 3:h }
+      { C3:e. C3:s C3:e C3:e C3:q C3:q | r:q r:q. | transpose_diatonic(-1) { 5:q b5:e 4:e 3:h } }
+      { F3:e. F3:s F3:e F3:e F3:q F3:q | r:q r:q. | 1:w }
+      { F3:e. F3:s F3:e F3:e F3:q F3:q | r:q r:q. | 1:w }
+    } } }
+    """
+}
+
+fn gen_pitch(mut t: std.Tape) -> Pitch {
+    if t.pick(2) == 0 {
+        let letters: [u8; 7] = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
+        return .Chromatic { letter: letters[t.pick(7)], acc: t.pick(5).to_i32() - 2, octave: t.pick(9).to_i32() - 1 }
+    }
+    .Degree { alter: t.pick(5).to_i32() - 2, number: t.pick(13).to_i32() + 1, shift: t.pick(5).to_i32() - 2 }
+}
+
+fn gen_control(mut t: std.Tape) -> Control {
+    match t.pick(5) {
+        0 => .Key { letter: 'F', acc: t.pick(3).to_i32() - 1, minor: t.pick(2) == 0 }
+        1 => .Tempo { bpm: t.pick(200).to_i64() + 40 }
+        2 => .Time { num: t.pick(12).to_i64() + 1, den: 4 }
+        3 => .Transpose { n: t.pick(25).to_i32() - 12 }
+        _ => .Diatonic { n: t.pick(15).to_i32() - 7 }
+    }
+}
+
+/// Seq nodes never hold exactly one child: the notation cannot tell `Seq([x])` from `x`.
+fn gen(mut t: std.Tape, depth: u64) -> Music {
+    let k = if depth == 0 { t.pick(2) } else { t.pick(5) }
+    match k {
+        0 => .Note { pitch: gen_pitch(mut t), dur: beats(t.pick(16).to_i64() + 1, t.pick(12).to_i64() + 1) }
+        1 => .Rest { dur: beats(t.pick(16).to_i64() + 1, t.pick(12).to_i64() + 1) }
+        2 => {
+            let items: Vec<Music> = []
+            for _i in 0..(t.pick(3) + 2) { items.push(gen(mut t, depth - 1)) }
+            .Seq { items }
+        }
+        3 => {
+            let items: Vec<Music> = []
+            for _i in 0..(t.pick(3) + 1) { items.push(gen(mut t, depth - 1)) }
+            .Par { items }
+        }
+        _ => .Modify { control: gen_control(mut t), body: gen(mut t, depth - 1) }
+    }
+}
+
+test "round trip: parse(notation(m)) == m on generated trees" (seed: u64, mut t: std.Tape) {
+    for _i in 0..25 {
+        let m = gen(mut t, 3)
+        assert parse(m.notation())? == m
+    }
+}
+
+test "the README tango parses, prints and parses back" {
+    let m = parse(tango_text())?
+    assert parse(m.notation())? == m
+    assert m.duration() == beats(16, 1)
+    assert resolve(m)?.events.len() == 34
+}
+
+test "an error says where it is" {
+    let r = try parse("C4:q\nD4:z")
+    assert r is .Err(e) && e == ParseError.At { line: 2, col: 4, expected: "a duration: w h q e s t" }
+}
+
+test "a degree without a key is an error, not a guess" {
+    let r = try resolve(parse("5:q")?)
+    assert r is .Err(e) && e == ResolveError.DegreeWithoutKey
+}
+
+test "one tresillo definition builds and recognises, at any speed" {
+    let r = Rhythm.tresillo()
+    let g2 = Pitch.Chromatic { letter: 'G', acc: 0, octave: 2 }
+    let slow = r.build(g2, beats(8, 1))
+    let fast = r.build(g2, beats(2, 1))
+    assert slow != fast
+    assert r.matches(slow) && r.matches(fast)
+    assert !r.matches(Rhythm.habanera().build(g2, beats(4, 1)))
+    assert !r.matches(Rhythm.cinquillo().build(g2, beats(4, 1)))
+}
+
+test "find points into the tree" {
+    let m = parse("key(F minor) { { F2:q. F2:q. F2:q | 1:w } C4:w { r:w | C2:e. C2:e. C2:e } }")?
+    let hits = Rhythm.tresillo().find(m)
+    assert hits.len() == 2
+    assert hits[0] == [0, 0, 0]
+    assert hits[1] == [0, 2, 1]
+}
+
+test "the report names the concept and the notes it covers" {
+    let s = report("key(F minor) { { F2:q. F2:q. F2:q | 1:w } }")
+    assert s.contains("C tresillo /0/0/")
+    assert s.contains("N 1.5 1.5 41 /0/0/1/")
+    assert report("C4:q D4:z") == "E 1 9 a duration: w h q e s t"
+}
+
+test "the sax is audible, finite, and starts and ends in silence" {
+    let samples = sax_note(69, 0.5)
+    assert samples.len() == 24000
+    let peak: f32 = 0.0
+    for x in samples {
+        assert x > -1.0 && x < 1.0
+        peak = std.num.max(peak, x)
+    }
+    assert peak > 0.1
+    assert samples[0] == 0.0
+    assert samples[23999] < 0.01 && samples[23999] > -0.01
+}

@@ -1,0 +1,49 @@
+/// The browser door: notation in; a report (events, concepts, or the error) and a WAV out.
+namespace muse
+
+fn put(s: str, mut out: [u8]) -> u32 {
+    let b = std.bytes.of_str(s)
+    if b.len() > out.len() { return 0 }
+    for i in 0..b.len() { out[i] = b[i] }
+    b.len().to_u32()
+}
+
+fn path_str(p: Vec<u64>) -> str {
+    let s = "/"
+    for x in p { s.push("$x/") }
+    s
+}
+
+/// One line per event (`N onset dur midi path`) and per recognised concept (`C name path`),
+/// or a single `E line col expected`.
+pub fn report(text: str) -> str {
+    let m = parse(text) catch { ParseError.At { line, col, expected } => return "E $line $col $expected" }
+    let r = resolve(m) catch {
+        ResolveError.DegreeWithoutKey => return "E 0 0 a key(...) around the scale degrees"
+        ResolveError.DegreeZero => return "E 0 0 a degree of 1 or more"
+    }
+    let s = "T ${r.bpm} ${m.duration().to_f64()}\n"
+    for e in r.events { s.push("N ${e.onset.to_f64()} ${e.dur.to_f64()} ${e.midi} ${path_str(e.path)}\n") }
+    let known: [Rhythm; 3] = [Rhythm.tresillo(), Rhythm.habanera(), Rhythm.cinquillo()]
+    for i in 0..3 {
+        for p in known[i].find(m) { s.push("C ${known[i].name} ${path_str(p)}\n") }
+    }
+    s
+}
+
+@export("muse_report")
+pub fn muse_report(text: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
+    put(report(s), mut out)
+}
+
+@export("muse_render")
+pub fn muse_render(text: [u8], mut out: [u8]) -> u32 {
+    let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
+    let m = parse(s) catch { _ => return 0 }
+    let r = resolve(m) catch { _ => return 0 }
+    let wav = render(r) catch { _ => return 0 }
+    if wav.len() > out.len() { return 0 }
+    for i in 0..wav.len() { out[i] = wav[i] }
+    wav.len().to_u32()
+}

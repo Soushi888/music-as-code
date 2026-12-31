@@ -1,0 +1,53 @@
+/// The MuseCode IR: five constructors, polymorphic pitch, rational time.
+namespace muse
+
+@derive(Eq, Show, Copy)
+pub enum Pitch {
+    Chromatic { letter: u8, acc: i32, octave: i32 }
+    Degree { alter: i32, number: i32, shift: i32 }
+}
+
+@derive(Eq, Show, Copy)
+pub enum Control {
+    Key { letter: u8, acc: i32, minor: bool }
+    Tempo { bpm: i64 }
+    Time { num: i64, den: i64 }
+    Transpose { n: i32 }
+    Diatonic { n: i32 }
+}
+
+@derive(Eq)
+pub enum Music {
+    Note { pitch: Pitch, dur: rational.Rational }
+    Rest { dur: rational.Rational }
+    Seq { items: Vec<Music> }
+    Par { items: Vec<Music> }
+    Modify { control: Control, body: Music }
+}
+
+pub fn beats(n: i64, d: i64) -> rational.Rational {
+    rational.Rational.from_ratio(n, d) catch { _ => rational.Rational.zero() }
+}
+
+pub fn Music.duration(m: Music) -> rational.Rational {
+    match m {
+        .Note { dur, .. } => dur.clone()
+        .Rest { dur } => dur.clone()
+        .Seq { items } => {
+            let acc = rational.Rational.zero()
+            for x in items { acc = acc.add(x.duration()) }
+            acc
+        }
+        .Par { items } => {
+            let acc = rational.Rational.zero()
+            for x in items { acc = acc.max(x.duration()) }
+            acc
+        }
+        .Modify { body, .. } => body.duration()
+    }
+}
+
+/// Semitones above C for a letter `A..G`.
+pub fn letter_pc(letter: u8) -> i32 {
+    match letter { 'C' => 0, 'D' => 2, 'E' => 4, 'F' => 5, 'G' => 7, 'A' => 9, _ => 11 }
+}

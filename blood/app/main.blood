@@ -1,0 +1,15 @@
+namespace muse
+
+fn pad3(n: i32) -> str { if n < 10 { "  $n" } else if n < 100 { " $n" } else { "$n" } }
+
+/// `muse FILE.muse [OUT.wav]`: prints the resolved events, and renders sound when asked.
+pub fn main() fails { std.sys.IoError, std.Malformed, ParseError, ResolveError, audio.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let r = resolve(parse(std.sys.Fs.read_text(args[0])?)?)?
+        for e in r.events {
+            std.sys.Stdio.write_out("${e.onset.to_ratio_str()} ${e.dur.to_ratio_str()} ${e.midi}\n")?
+        }
+        if args.len() > 1 { std.sys.Fs.write(args[1], render(r)?)? }
+    }
+}

@@ -1,0 +1,39 @@
+/// Events to a WAV through `pkg/audio`.
+namespace muse
+
+fn ns(b: rational.Rational, bpm: i64) -> u64 {
+    (b.to_f64() * 60_000_000_000.0 / bpm.to_f64()).to_u64()
+}
+
+pub fn render(r: Resolved) -> Vec<u8> fails { audio.Error } {
+    let end: u64 = 0
+    for e in r.events { end = std.num.max(end, ns(e.onset.add(e.dur), r.bpm)) }
+    let sc = audio.Score.new(audio.Groove.straight(r.bpm.to_f64()), audio.Key.minor(5), end + 1_500_000_000)
+    let bass = audio.Rack.warm_analog_sub()
+    for e in r.events {
+        if e.midi < 58 {
+            sc.bass_note_ns(bass, ns(e.onset, r.bpm), ns(e.dur, r.bpm), e.midi.to_f32(), 0.8, 0.0)
+        }
+    }
+    let mixed = sc.bounce(audio.KitBank.empty())
+    for e in r.events {
+        if e.midi >= 58 {
+            let note = sax_note(e.midi, seconds(e.dur, r.bpm))
+            let start = (seconds(e.onset, r.bpm) * SAMPLE_RATE.to_f64()).to_u64()
+            add_centred(mut mixed.samples, start, note)
+        }
+    }
+    audio.encode_wav_i16(mixed)?
+}
+
+fn seconds(b: rational.Rational, bpm: i64) -> f64 { b.to_f64() * 60.0 / bpm.to_f64() }
+
+/// Adds a mono voice to both channels of an interleaved stereo buffer.
+fn add_centred(mut stereo: Vec<f32>, start: u64, voice: Vec<f32>) {
+    for i in 0..voice.len() {
+        for channel in 0..2 {
+            let at = (start + i) * 2 + channel
+            if at < stereo.len() { stereo[at] += voice[i] }
+        }
+    }
+}

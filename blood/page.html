@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MuseCode en Blood : la boucle de sax</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%23dc1f3a'/></svg>">
+<style>
+  :root { color-scheme: dark; --ink: #f2ede6; --bg: #141113; --cell: #2a2427; --red: #dc1f3a; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 900px; margin: auto; }
+  #grid { display: grid; grid-template-columns: 6.5rem repeat(16, 1fr); gap: 3px; margin: 16px 0; }
+  #grid b { font-weight: 500; font-size: 13px; align-self: center; }
+  .cell { height: 30px; border: 0; border-radius: 4px; background: var(--cell); cursor: pointer; padding: 0; }
+  .cell.beat { background: #373034; }
+  .cell.on { background: var(--red); }
+  .cell.now { outline: 2px solid var(--ink); }
+  button.go { background: var(--red); color: white; border: 0; border-radius: 6px; padding: 10px 22px; font-size: 16px; cursor: pointer; }
+  .bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  pre { background: var(--cell); padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
+</style>
+<main>
+  <h1>La boucle de sax</h1>
+  <p>Clique des notes. La grille devient du MuseCode, et le moteur écrit en Blood le lit et le joue. Fa mineur ; les noms entre parenthèses sont pour ton alto.</p>
+  <div class="bar">
+    <button class="go" id="play">Jouer</button>
+    <label>Tempo <input id="bpm" type="range" min="60" max="160" value="96"> <output id="bpmv">96</output></label>
+    <label><input id="echo" type="checkbox"> À toi : deux mesures de basse seule</label>
+  </div>
+  <div id="grid"></div>
+  <p id="status"></p>
+  <pre id="text"></pre>
+</main>
+<script>
+__SCORE__
+const ALTO = ["ré aigu", "do", "la", "sol♯", "sol", "fa", "mi", "ré"]
+const grid = [7, null, 5, 4, 3, null, 3, null, 5, 4, 3, 1, 0, null, null, null]
+const $ = (id) => document.getElementById(id)
+// A sandboxed page has no storage: the grid then lasts as long as the tab.
+const store = {
+  save: (state) => { try { localStorage.setItem("muse-sax", JSON.stringify(state)) } catch {} },
+  load: () => { try { return JSON.parse(localStorage.getItem("muse-sax")) } catch { return null } },
+}
+const enc = new TextEncoder(), dec = new TextDecoder()
+let engine, audio, source, startedAt = 0, loopLength = 0, pending
+
+function call(name, piece, size) {
+  const input = enc.encode(piece + "\n")
+  const from = engine.blood_alloc(input.length, 16) >>> 0, to = engine.blood_alloc(size, 16) >>> 0
+  if (!from || !to) return new Uint8Array()
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  const length = engine[name](from, input.length, to, size) >>> 0
+  const result = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(to, size)
+  return result
+}
+
+function cells() {
+  document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("on", grid[+c.dataset.step] === +c.dataset.row))
+}
+
+function draw() {
+  ROWS.forEach((row, r) => {
+    $("grid").append(Object.assign(document.createElement("b"), { textContent: `${row.label} (${ALTO[r]})` }))
+    for (let s = 0; s < STEPS; s++) {
+      const cell = document.createElement("button")
+      cell.className = "cell" + (s % 4 < 2 ? " beat" : "")
+      cell.dataset.step = s; cell.dataset.row = r
+      cell.title = `${row.label}, croche ${s + 1}`
+      cell.onclick = () => { grid[s] = grid[s] === r ? null : r; cells(); changed() }
+      $("grid").append(cell)
+    }
+  })
+  cells()
+}
+
+const text = () => score(grid, +$("bpm").value, $("echo").checked)
+
+async function start() {
+  const wav = call("muse_render", text(), 16_000_000)
+  if (!wav.length) { $("status").textContent = "Le moteur n'a rien rendu."; return }
+  audio ??= new AudioContext()
+  await audio.resume()
+  const rendered = await audio.decodeAudioData(wav.buffer)
+  loopLength = (($("echo").checked ? 16 : 8) * 60) / +$("bpm").value
+  const frames = Math.round(loopLength * rendered.sampleRate)
+  const loop = audio.createBuffer(rendered.numberOfChannels, frames, rendered.sampleRate)
+  for (let c = 0; c < rendered.numberOfChannels; c++) {
+    const from = rendered.getChannelData(c), to = loop.getChannelData(c)
+    // the tail that rings past the loop end is folded back onto its start
+    for (let i = 0; i < from.length; i++) to[i % frames] += from[i]
+  }
+  source?.stop()
+  source = audio.createBufferSource()
+  source.buffer = loop; source.loop = true; source.connect(audio.destination); source.start()
+  startedAt = audio.currentTime
+  $("play").textContent = "Arrêter"
+  $("status").textContent = `Boucle de ${loopLength.toFixed(1)} s.`
+}
+
+function stop() { source?.stop(); source = undefined; $("play").textContent = "Jouer"; $("status").textContent = "" }
+
+function changed() {
+  $("bpmv").textContent = $("bpm").value
+  $("text").textContent = text()
+  store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked })
+  clearTimeout(pending)
+  if (source) pending = setTimeout(start, 250)
+}
+
+function follow() {
+  const step = source ? Math.floor(((audio.currentTime - startedAt) % loopLength) / (30 / +$("bpm").value)) : -1
+  document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("now", +c.dataset.step === step))
+  requestAnimationFrame(follow)
+}
+
+const saved = store.load()
+if (saved) { grid.splice(0, 16, ...saved.grid); $("bpm").value = saved.bpm; $("echo").checked = saved.echo }
+
+;(async () => {
+  const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
+  engine = (await WebAssembly.instantiate(bytes, {})).instance.exports
+  engine.__wasm_call_ctors?.()
+  draw(); changed()
+  $("play").onclick = () => (source ? stop() : start())
+  $("bpm").oninput = changed
+  $("echo").onchange = changed
+  follow()
+})()
+</script>
+</html>

@@ -1,0 +1,77 @@
+/// One pass gives degrees their meaning. Every event keeps the path of the node it came from.
+namespace muse
+
+@derive(Eq, Show)
+pub enum ResolveError { DegreeWithoutKey, DegreeZero }
+
+pub struct Event { onset: rational.Rational, dur: rational.Rational, midi: i32, path: Vec<u64> }
+
+@derive(Copy)
+pub struct Context { tonic: Option<i32> = .None, minor: bool = false, transpose: i32 = 0, diatonic: i32 = 0 }
+
+pub struct Resolved { events: Vec<Event>, bpm: i64 = 120 }
+
+fn degree_midi(ctx: Context, number: i32, alter: i32, shift: i32) -> i32 fails { ResolveError } {
+    if number == 0 { fail .DegreeZero }
+    let .Some(tonic) = ctx.tonic else { fail .DegreeWithoutKey }
+    let minor: [i32; 7] = [0, 2, 3, 5, 7, 8, 10]
+    let major: [i32; 7] = [0, 2, 4, 5, 7, 9, 11]
+    let steps = number - 1 + ctx.diatonic
+    let idx = ((steps % 7) + 7) % 7
+    let wrap = (steps - idx) / 7
+    let iv = if ctx.minor { minor[idx.to_u64()] } else { major[idx.to_u64()] }
+    tonic + iv + alter + 12 * (wrap + shift)
+}
+
+fn walk(m: Music, onset: rational.Rational, ctx: Context, mut path: Vec<u64>, mut out: Resolved) fails { ResolveError } {
+    match m {
+        .Note { pitch, dur } => {
+            let midi = match pitch {
+                .Chromatic { letter, acc, octave } => 12 * (octave + 1) + letter_pc(letter) + acc
+                .Degree { alter, number, shift } => degree_midi(ctx, number, alter, shift)?
+            }
+            out.events.push(Event { onset: onset.clone(), dur: dur.clone(), midi: midi + ctx.transpose, path: path.clone() })
+        }
+        .Rest { .. } => {}
+        .Seq { items } => {
+            let t = onset.clone()
+            for i in 0..items.len() {
+                path.push(i)
+                walk(items[i], t, ctx, mut path, mut out)?
+                path.truncate(path.len() - 1)
+                t = t.add(items[i].duration())
+            }
+        }
+        .Par { items } => {
+            for i in 0..items.len() {
+                path.push(i)
+                walk(items[i], onset, ctx, mut path, mut out)?
+                path.truncate(path.len() - 1)
+            }
+        }
+        .Modify { control, body } => {
+            let inner = ctx
+            match control {
+                .Key { letter, acc, minor } => {
+                    inner.tonic = .Some(60 + letter_pc(letter) + acc)
+                    inner.minor = minor
+                }
+                .Tempo { bpm } => { out.bpm = bpm }
+                .Time { .. } => {}
+                .Transpose { n } => { inner.transpose += n }
+                .Diatonic { n } => { inner.diatonic += n }
+            }
+            path.push(0)
+            walk(body, onset, inner, mut path, mut out)?
+            path.truncate(path.len() - 1)
+        }
+    }
+}
+
+pub fn resolve(m: Music) -> Resolved fails { ResolveError } {
+    let out = Resolved { events: [] }
+    let path: Vec<u64> = []
+    walk(m, rational.Rational.zero(), Context {}, mut path, mut out)?
+    out.events.sort_by { a, b => a.onset.cmp(b.onset) }
+    out
+}

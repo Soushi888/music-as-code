@@ -1,0 +1,70 @@
+/// Reading C of the November board: one definition builds the music and finds it again.
+namespace muse
+
+/// A rhythm concept is a cycle and its onsets, in units of the cycle's smallest step.
+pub struct Rhythm { name: str, steps: i64, onsets: Vec<i64> }
+
+pub fn Rhythm.tresillo() -> Rhythm { Rhythm { name: "tresillo", steps: 8, onsets: [0, 3, 6] } }
+pub fn Rhythm.habanera() -> Rhythm { Rhythm { name: "habanera", steps: 8, onsets: [0, 3, 4, 6] } }
+pub fn Rhythm.cinquillo() -> Rhythm { Rhythm { name: "cinquillo", steps: 8, onsets: [0, 2, 3, 5, 6] } }
+
+/// Constructor: the concept played on one pitch over `bar`.
+pub fn Rhythm.build(r: Rhythm, pitch: Pitch, bar: rational.Rational) -> Music {
+    let unit = bar.mul(beats(1, r.steps))
+    let items: Vec<Music> = []
+    for i in 0..r.onsets.len() {
+        let next = if i + 1 < r.onsets.len() { r.onsets[i + 1] } else { r.steps }
+        items.push(.Note { pitch, dur: unit.mul(beats(next - r.onsets[i], 1)) })
+    }
+    .Seq { items }
+}
+
+fn onsets_of(m: Music) -> Vec<rational.Rational> {
+    let out: Vec<rational.Rational> = []
+    if m is .Seq { items } {
+        let t = rational.Rational.zero()
+        for x in items {
+            if x is .Note { .. } { out.push(t.clone()) }
+            t = t.add(x.duration())
+        }
+    }
+    out
+}
+
+/// Recognizer: the same definition, read the other way, at any speed.
+pub fn Rhythm.matches(r: Rhythm, m: Music) -> bool {
+    let got = onsets_of(m)
+    if got.len() != r.onsets.len() { return false }
+    let unit = m.duration().mul(beats(1, r.steps))
+    for i in 0..got.len() {
+        if got[i] != unit.mul(beats(r.onsets[i], 1)) { return false }
+    }
+    true
+}
+
+/// Every path in the tree whose node is an instance of the concept.
+pub fn Rhythm.find(r: Rhythm, m: Music) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let path: Vec<u64> = []
+    find_into(r, m, mut path, mut out)
+    out
+}
+
+fn find_into(r: Rhythm, m: Music, mut path: Vec<u64>, mut out: Vec<Vec<u64>>) {
+    if r.matches(m) { out.push(path.clone()) }
+    match m {
+        .Seq { items } | .Par { items } => {
+            for i in 0..items.len() {
+                path.push(i)
+                find_into(r, items[i], mut path, mut out)
+                path.truncate(path.len() - 1)
+            }
+        }
+        .Modify { body, .. } => {
+            path.push(0)
+            find_into(r, body, mut path, mut out)
+            path.truncate(path.len() - 1)
+        }
+        _ => {}
+    }
+}

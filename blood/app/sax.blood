@@ -1,0 +1,38 @@
+/// A synthetic saxophone: pure functions from a note to samples.
+namespace muse
+
+pub const SAMPLE_RATE: u64 = 48_000
+
+fn midi_hz(midi: i32) -> f64 {
+    440.0 * std.f64.pow(2.0, (midi - 69).to_f64() / 12.0)
+}
+
+/// Rises in 30 ms, falls in the last 60 ms, silent outside the note.
+fn envelope(t: f64, seconds: f64) -> f64 {
+    let attack = std.num.min(t / 0.03, 1.0)
+    let release = std.num.min((seconds - t) / 0.06, 1.0)
+    std.num.max(std.num.min(attack, release), 0.0)
+}
+
+/// Eight harmonics, a vibrato that arrives late, and a little breath.
+pub fn sax_note(midi: i32, seconds: f64) -> Vec<f32> {
+    let loudness: [f64; 8] = [1.0, 0.75, 0.62, 0.42, 0.30, 0.19, 0.13, 0.08]
+    let frames = (seconds * SAMPLE_RATE.to_f64()).to_u64()
+    let hz = midi_hz(midi)
+    let out: Vec<f32> = []
+    let phase = 0.0
+    let noise = 7u64
+    for i in 0..frames {
+        let t = i.to_f64() / SAMPLE_RATE.to_f64()
+        let depth = 0.006 * std.num.min(std.num.max((t - 0.18) / 0.25, 0.0), 1.0)
+        phase += hz * (1.0 + depth * std.f64.sin(6.283185307179586 * 5.2 * t)) / SAMPLE_RATE.to_f64()
+        let tone = 0.0
+        for h in 0..8 {
+            tone += loudness[h] * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
+        }
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let breath = (noise.to_f64() / 1073741824.0 - 1.0) * 0.05
+        out.push(((tone * 0.11 + breath * 0.12) * envelope(t, seconds)).to_f32())
+    }
+    out
+}
