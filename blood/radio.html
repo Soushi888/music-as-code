@@ -84,7 +84,7 @@ __MOODS__
 const SOUNDS = { jazz: [0, 0, 40, 45, 45, 35, 0], tango: [0, 0, 65, 55, 0, 40, 2], labo: [0, 0, 70, 55, 0, 40, 0] }
 let style = "jazz"
 const $ = (id) => document.getElementById(id)
-let audio, current, next, preparing = false, generation = 0, aired = 0
+let audio, current, next, preparing = false, generation = 0, aired = 0, chapter = 0, song = 0
 
 // The engine runs in a worker, so the music and the page never wait for it.
 let worker, asked = 0
@@ -117,17 +117,21 @@ async function renderer() {
 async function prepare() {
   preparing = true
   const turn = generation, seed = Math.floor(Math.random() * 2 ** 32)
+  // A song lasts eight chapters around one theme.
+  if (chapter % 8 === 0) song = seed
+  const at_ = { chapter: chapter % 8, song }
   try {
     const answer = await fetch(style === "labo" ? "/mine" : "/piece", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify(style === "labo" ? { phrase: $("phrase").value, bpm: +$("bpm").value, view } : { seed, style, view }) })
+      body: JSON.stringify(style === "labo" ? { phrase: $("phrase").value, bpm: +$("bpm").value, view } : { seed, style, view, ...at_ }) })
     if (!answer.ok) throw new Error(answer.status === 400 ? "je ne comprends pas cette phrase" : `le serveur répond ${answer.status}`)
-    const { notation, parts, bpm, bars, svg, events } = await answer.json()
+    const { notation, parts, bpm, bars, svg, events, name } = await answer.json()
     const buffer = await audio.decodeAudioData((await render(notation)).buffer)
     if (turn !== generation) return
     const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
     const node = audio.createBufferSource()
     node.buffer = buffer; node.connect(audio.destination); node.start(at)
-    next = { node, at, seed, style, view, phrase: $("phrase").value, events, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
+    chapter++
+    next = { node, at, ...at_, name, seed, style, view, phrase: $("phrase").value, events, parts, bpm, bars, svg, seconds: (bars * 4 * 60) / bpm }
   } catch (error) {
     $("status").textContent = `La radio s'est tue : ${error.message}`
     await new Promise((done) => setTimeout(done, 3000))
@@ -145,7 +149,7 @@ function colored(part) {
     const kind = `note ${part.voice}${pitch === "r" ? " rest" : ""}`
     return `<span class="${kind}" data-at="${part.at}" data-length="${part.length}">${span("pitch", pitch)}:${span("length", length)}${ways.map((way) => span("way", `!${way}`)).join("")}</span>`
   }
-  return part.text.replace(/(tempo|time|key|transpose_diatonic)|(F minor)|(-?\d+)/g,
+  return part.text.replace(/(tempo|time|key|transpose_diatonic|transpose|level)|(F minor)|(-?\d+)/g,
     (found, word, key) => span(word ? "word" : key ? "key" : "number", found))
 }
 
@@ -155,7 +159,7 @@ function show(phrase) {
   seats(phrase); roll(phrase)
   $("text").innerHTML = phrase.parts.map(colored).join("")
   collect()
-  $("status").textContent = `Phrase ${++aired}, ${phrase.bpm} à la noire`
+  $("status").textContent = `Phrase ${++aired}, ${phrase.name ? `${phrase.name}, ` : ""}${phrase.bpm} à la noire`
   $("skip").disabled = false
 }
 
@@ -201,7 +205,7 @@ function roll(phrase) {
 async function engrave(phrase) {
   const wanted = view
   const answer = await fetch(phrase.style === "labo" ? "/mine" : "/piece", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify(phrase.style === "labo" ? { phrase: phrase.phrase, bpm: phrase.bpm, view: wanted } : { seed: phrase.seed, style: phrase.style, view: wanted }) })
+    body: JSON.stringify(phrase.style === "labo" ? { phrase: phrase.phrase, bpm: phrase.bpm, view: wanted } : { seed: phrase.seed, style: phrase.style, view: wanted, chapter: phrase.chapter, song: phrase.song }) })
   if (!answer.ok || wanted !== view) return
   Object.assign(phrase, { svg: (await answer.json()).svg, view: wanted })
   if (phrase === current) { $("sheet").innerHTML = phrase.svg; collect() }
@@ -254,6 +258,7 @@ function frame() {
 
 function silence() {
   generation++
+  chapter = 0
   current?.node.stop(); next?.node.stop(); current = next = undefined; aired = 0
   delete $("play").dataset.on
   $("play").textContent = "Écouter"; $("skip").disabled = true; $("status").textContent = ""

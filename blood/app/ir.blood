@@ -15,6 +15,7 @@ pub enum Control {
     Transpose { n: i32 }
     Diatonic { n: i32 }
     Play { how: u64 }
+    Level { percent: u64 }
 }
 
 @derive(Eq)

@@ -111,8 +111,8 @@ fn Parser.control(mut p: Parser) -> Control fails { ParseError } {
         p.eat(')', "')'")?
         return .Key { letter, acc, minor: mode == "minor" }
     }
-    if w != "tempo" && w != "time" && w != "transpose" && w != "transpose_diatonic" {
-        fail p.error("a control: key, tempo, time, transpose")
+    if w != "tempo" && w != "time" && w != "transpose" && w != "transpose_diatonic" && w != "level" {
+        fail p.error("a control: key, tempo, time, transpose, level")
     }
     p.eat('(', "'('")?
     let n = p.int()?
@@ -123,6 +123,9 @@ fn Parser.control(mut p: Parser) -> Control fails { ParseError } {
         Control.Time { num: n, den: p.int()? }
     } else if w == "transpose" {
         Control.Transpose { n: n.to_i32() }
+    } else if w == "level" {
+        if n < 0 || n > 130 { fail p.error("a level from 0 to 130") }
+        Control.Level { percent: n.to_u64() }
     } else {
         Control.Diatonic { n: n.to_i32() }
     }
@@ -152,7 +155,7 @@ fn Parser.element(mut p: Parser) -> Music fails { ParseError } {
         p.eat('}', "'|' or '}'")?
         return .Par { items: voices }
     }
-    if (c == 'k' || c == 't') {
+    if (c == 'k' || c == 't' || c == 'l') {
         let control = p.control()?
         p.ws()
         p.eat('{', "'{'")?

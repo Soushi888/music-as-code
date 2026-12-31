@@ -89,8 +89,8 @@ export async function engraveOwn(phrase: string, bpm: number, view = 255) {
   return { notation, parts, bpm, bars: Math.ceil(end / 8), events: notes, view, svg: await engraveNotation(notation, "Laboratoire", view) }
 }
 
-export async function engravePiece(seed: number, style = "jazz", view = 255) {
-  const written = piece(seed, style)
+export async function engravePiece(seed: number, style = "jazz", view = 255, form: { chapter?: number; song?: number } = {}) {
+  const written = piece(seed, style, form)
   return { ...written, events: events(written.notation), view, svg: await engraveNotation(written.notation, written.mark, view) }
 }
 
@@ -117,10 +117,10 @@ if (import.meta.main) {
       }
       if (request.method === "POST" && pathname === "/piece") {
         if (request.headers.get("content-type") !== "application/json") return new Response("json only", { status: 415 })
-        const { seed, style, view = 255 } = (await request.json().catch(() => null)) ?? {}
-        if (!Number.isInteger(seed) || !Object.hasOwn(STYLES, style) || !SEATS.includes(view))
+        const { seed, style, view = 255, chapter = 0, song = seed } = (await request.json().catch(() => null)) ?? {}
+        if (!Number.isInteger(seed) || !Number.isInteger(song) || !Number.isInteger(chapter) || chapter < 0 || !Object.hasOwn(STYLES, style) || !SEATS.includes(view))
           return new Response("not a seed, a style and a seat", { status: 400 })
-        return Response.json(await engravePiece(seed, style, view))
+        return Response.json(await engravePiece(seed, style, view, { chapter, song }))
       }
       if (pathname === "/") return new Response(Bun.file(`${here}/radio.built.html`))
       if (pathname === "/exercice") return new Response(Bun.file(`${here}/sax.html`))

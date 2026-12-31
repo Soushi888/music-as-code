@@ -28,7 +28,7 @@ function writer() {
     code(`${" ".repeat(indent)}${before}`)
     notes.forEach((text, i) => {
       if (i) code(" ")
-      const length = EIGHTHS[text.split(":")[1]]
+      const length = EIGHTHS[text.split("!")[0].split(":")[1]]
       const at = clock[voice] ?? 0
       parts.push({ text, voice, at, length })
       clock[voice] = at + length
@@ -39,10 +39,13 @@ function writer() {
 }
 
 /** Voices in order: bass, saxophone, then as many bandoneón lines as the style wants. */
-function piece(seed, style = "jazz") {
+function piece(seed, style = "jazz", { chapter = 1, song = seed } = {}) {
   const next = random(seed)
   const out = writer()
-  const { bpm, bars, mark, voices } = STYLES[style](next, (from) => from[Math.floor(next() * from.length)])
+  const { bpm, bars, mark, name, voices } = STYLES[style](next, (from) => from[Math.floor(next() * from.length)], {
+    chapter,
+    theme: random(song),
+  })
   out.code(`tempo(${bpm}) {\n  time(4/4) {\n    key(F minor) {\n      {\n`)
   voices.forEach(({ voice, label, lines }, i) => {
     if (i) out.code("      |\n")
@@ -51,6 +54,6 @@ function piece(seed, style = "jazz") {
     for (const { notes, before, after } of lines) out.line(8, voice, notes, before, after)
   })
   out.code("      }\n    }\n  }\n}")
-  return { style, bpm, bars, mark, parts: out.parts, notation: out.parts.map((part) => part.text).join("") }
+  return { style, bpm, bars, mark, name, chapter, song, parts: out.parts, notation: out.parts.map((part) => part.text).join("") }
 }
 if (typeof module !== "undefined") module.exports = { piece, STYLES }

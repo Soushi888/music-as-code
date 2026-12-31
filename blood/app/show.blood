@@ -43,6 +43,7 @@ fn show_control(c: Control) -> str {
         .Time { num, den } => "time($num/$den)"
         .Transpose { n } => "transpose($n)"
         .Diatonic { n } => "transpose_diatonic($n)"
+        .Level { percent } => "level($percent)"
         .Play { how } => {
             let names = gestures()
             let s = ""

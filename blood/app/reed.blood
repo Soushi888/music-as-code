@@ -19,7 +19,7 @@ pub fn Tone.from_dials(dials: [u8]) -> Tone {
 
 /// Start and length in seconds.
 @derive(Copy)
-pub struct Blown { start: f64, seconds: f64, midi: i32, accent: f64 = 1.0, drama: f64 = 0.0, how: u64 = 0 }
+pub struct Blown { start: f64, seconds: f64, midi: i32, accent: f64 = 1.0, drama: f64 = 0.0, how: u64 = 0, level: f64 = 1.0 }
 
 /// Swing delays each off-beat eighth and shortens it by as much.
 pub fn swung(events: Vec<Event>, bpm: i64, swing: f64) -> Vec<Blown> {
@@ -40,6 +40,7 @@ pub fn swung(events: Vec<Event>, bpm: i64, swing: f64) -> Vec<Blown> {
                 seconds: if off { length - late } else { length + late }
                 midi: e.midi
                 how: e.how
+                level: e.level.to_f64() / 100.0
             })
         }
     }

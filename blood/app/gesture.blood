@@ -42,3 +42,18 @@ pub fn engraved(how: u64) -> str {
     }
     out
 }
+
+/// The dynamic mark for a level in percent, where 100 is a full forte.
+pub fn dynamic_mark(level: u64) -> str {
+    if level <= 45u64 { "\\pp " } else if level <= 60u64 { "\\p " } else if level <= 75u64 { "\\mp " } else if level <= 90u64 { "\\mf " } else if level <= 108u64 { "\\f " } else { "\\ff " }
+}
+
+/// The loudest level written for one part: what keeps a soft passage soft once the voice
+/// is placed in the room.
+pub fn loudest(events: Vec<Event>, first: u64, last: u64) -> f32 {
+    let top = 0u64
+    for e in events {
+        if e.part >= first && e.part <= last { top = std.num.max(top, e.level) }
+    }
+    (top.to_f64() / 100.0).to_f32()
+}

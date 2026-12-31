@@ -37,7 +37,7 @@ pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
         for i in 0..mixed.samples.len() { mixed.samples[i] = 0.0f32 }
         let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
         let string = upright(r.events, r.bpm, total)
-        level(mut string, 0.34f32)
+        level(mut string, 0.34f32 * loudest(r.events, 0u64, 0u64) + 0.0001f32)
         add_centred(mut mixed.samples, 0u64, string)
     }
     match voice {
@@ -59,7 +59,7 @@ pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
         .Tango(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
             let lead = room(sax_phrase(accented(swung(r.events, r.bpm, 0.0), r.bpm), total, tone), tone.room)
-            level(mut lead, 0.32f32)
+            level(mut lead, 0.32f32 * loudest(r.events, 1u64, 1u64) + 0.0001f32)
             add_centred(mut mixed.samples, 0u64, lead)
             quintet(mut mixed.samples, r.events, r.bpm, total, tone.room)
             let top = 0.0001f32

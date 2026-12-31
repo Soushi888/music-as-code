@@ -46,6 +46,7 @@ fn reads(midi: i32, seat: u64) -> str {
 fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
     let out = ""
     let busy = 0i64
+    let loudness = 100u64
     for step in 0..steps {
         if step >= busy {
             let onset = beats(step, 2)
@@ -53,6 +54,7 @@ fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
             let count = 0u64
             let length = 1i64
             let how = 0u64
+            let written_level = loudness
             for e in events {
                 if sits(e, seat) && e.onset == onset {
                     let name = reads(e.midi, seat)
@@ -62,6 +64,7 @@ fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
                     count += 1u64
                     length = (e.dur.to_f64() * 2.0).to_i64()
                     how = e.how
+                    written_level = e.level
                 }
             }
             let token = ""
@@ -81,6 +84,10 @@ fn measures(events: Vec<Event>, seat: u64, steps: i64) -> str {
                 token.push(written(length))
             }
             token.push(engraved(how))
+            if written_level != loudness {
+                token.push(dynamic_mark(written_level))
+                loudness = written_level
+            }
             busy = step + length
             out.push("    $token % step $step for $length\n")
         }

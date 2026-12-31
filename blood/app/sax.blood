@@ -101,7 +101,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             let ghost = if free && line[note].seconds < 0.34 && quirk(own + 6) < 1.1 * fancy - 1.0 { 0.6 } else { 1.0 }
             let swell = 1.0 + 0.14 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
             let surge = 1.0 + 0.35 * line[note].drama * std.num.min(age / line[note].seconds, 1.0)
-            dynamic = arc * ghost * line[note].accent * (1.0 + 0.1 * quirk(own + 1))
+            dynamic = arc * ghost * line[note].accent * line[note].level * (1.0 + 0.1 * quirk(own + 1))
             wanted = touch * fall * dynamic * swell * surge
             // sforzando-piano: struck hard, then held back and let grow.
             if has(how, 8u64) { wanted *= if age < 0.09 { 1.7 } else { 0.35 + 0.65 * through * through } }
@@ -176,8 +176,9 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
         // Growl is the voice beating against the reed; flutter-tongue chops the air.
         if has(how, 5u64) {
-            rasp *= 1.0 + 0.75 * std.f64.sin(6.283185307179586 * (33.0 + 4.0 * wave) * t + 1.3 * hiss)
-            sum += 0.25 * sum * std.f64.sin(6.283185307179586 * phase * 0.5)
+            // The sung voice sits a minor third below, so the beating follows the note.
+            let sung = std.f64.sin(6.283185307179586 * phase * 0.8409 + 0.5 * hiss + 2.0 * wave)
+            rasp *= 1.0 + 0.55 * sung
         }
         if has(how, 6u64) { rasp *= std.num.min(std.num.max(0.55 + 1.3 * std.f64.sin(6.283185307179586 * 23.0 * t), 0.05), 1.0) }
         // A split tone: a second note breaks out of the first, not quite in tune with it.

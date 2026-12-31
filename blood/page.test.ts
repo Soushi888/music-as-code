@@ -129,7 +129,8 @@ test("phrases do not repeat themselves: rhythms and endings vary from seed to se
 })
 
 test("the score holds the whole band, or one chair of it", async () => {
-  const all = await engravePiece(3, "tango", 255), violin = await engravePiece(3, "tango", 2)
+  // The climb is the chapter where everyone plays.
+  const all = await engravePiece(3, "tango", 255, { chapter: 5 }), violin = await engravePiece(3, "tango", 2, { chapter: 5 })
   const notes = (svg: string) => [...svg.matchAll(/data-step="/g)].length
   expect(notes(violin.svg)).toBeGreaterThan(4)
   expect(notes(all.svg)).toBeGreaterThan(5 * notes(violin.svg))
@@ -145,3 +146,16 @@ test("a typed phrase is scored and every mood is understood", async () => {
   expect(await engraveOwn("5:h!yodel", 88)).toBeNull()
   expect((await engraveOwn("5:h!growl r:h", 88))!.svg).toContain("growl")
 }, 120000)
+
+test("a tango song has eight chapters on one theme, each with its own band and dynamics", async () => {
+  const chapters = await Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map((chapter) => engravePiece(100 + chapter, "tango", 255, { chapter, song: 7 })))
+  const heard = (piece: { events: number[][] }, seat: number) => piece.events.filter((event) => event[3] === seat).length
+  expect(new Set(chapters.map((c) => c.name)).size).toBe(8)
+  expect(heard(chapters[0], 1)).toBe(0)
+  expect(heard(chapters[4], 1)).toBe(0)
+  expect(heard(chapters[4], 2)).toBeGreaterThan(10)
+  expect(chapters[5].notation).toContain("level(110)")
+  expect(chapters[6].notation).toContain("!")
+  const again = await engravePiece(100 + 1, "tango", 255, { chapter: 1, song: 7 })
+  expect(again.notation).toBe(chapters[1].notation)
+}, 200000)

@@ -44,6 +44,9 @@ const clamp = (height) => Math.max(0, Math.min(TOP, height))
 
 // Marked cells: accents fall on 1, on the "and" of 2, and on 4 (3 + 3 + 2).
 const RITMICO = [
+  ["n:q.", "n:q.", "n:q"],
+  ["n:q.", "n:q.", "n:e", "n:e"],
+  ["n:e", "n:e", "n:e", "n:q.", "n:q"],
   ["n:e", "n:e", "n:e", "n:e", "n:e", "n:e", "n:q"],
   ["n:q.", "n:q.", "n:q"],
   ["r:e", "n:q", "n:e", "n:q", "n:q"],
@@ -79,7 +82,10 @@ function melody(cells, chords, pick) {
       // A marked line does not stutter: move on when the snap came back to the same note.
       if (landed === height && i) landed = nearest(clamp(height + (cell.contour[i % cell.contour.length] < 0 ? -2 : 2)), now)
       height = landed
-      return written.replace("n", named(height, now))
+      // A short weak note now and then rubs a half step against the chord.
+      const rubs = !strong && length === 1 && pick([false, false, true])
+      const name = named(height, now)
+      return written.replace("n", rubs && !name.startsWith("#") ? `#${name}` : name)
     })
   })
 }
@@ -107,7 +113,10 @@ function singing(cells, chords, pick) {
       // Before the long note: lean from the step above, then resolve onto it. After it:
       // walk towards the next bar.
       const height = i === longest ? targets[bar] : i < longest ? targets[bar] + 1 : targets[bar] + towards * (i - longest)
-      return written.replace("n", named(clamp(height), chords[bar]))
+      const name = named(clamp(height), chords[bar])
+      // The note leaned from is a half step over the one it resolves to: it bites first.
+      const bites = i < longest && !name.startsWith("#") && pick([false, true])
+      return written.replace("n", bites ? `b${name}` : name)
     })
   })
 }
@@ -129,22 +138,36 @@ function cadence(sung, sharp, pick) {
 const REST = ["r:w"]
 const GOLPE = "C2"
 const CHICHARRA = "C5"
+// The note a half step under another, so that the bass slides into the next chord.
+const PITCHES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+const under = (note) => {
+  const [, name, octave] = note.match(/^([A-G]b?)(\d)$/)
+  const step = PITCHES.indexOf(name) - 1
+  return step < 0 ? `B${octave - 1}` : `${PITCHES[step]}${octave}`
+}
 const BASS = {
+  tresdos: (c, next) => [`${c.root}:q.`, `${c.fifth}:q.`, `${under(next.root)}:q`],
   // Four even quarters under the 3 + 3 + 2 above: the friction of the two metres.
   marcato: (c) => [`${c.root}:q`, `${c.fifth}:q`, `${c.root}:q`, `${c.fifth}:q`],
   sincopa: (c) => [`${c.root}:e`, `${c.root}:e`, "r:e", `${c.root}:e`, `${c.fifth}:q`, "r:e", `${c.root}:e`],
   milonga: (c) => [`${c.root}:q.`, `${c.root}:e`, `${c.fifth}:q`, `${c.fifth}:q`],
+  yumba: (c) => [`${c.root}:q`, "r:e", `${c.fifth}:e`, `${c.root}:q`, "r:e", `${c.fifth}:e`],
 }
 const stab = (note) => [`${note}:e`, "r:q", `${note}:e`, "r:q", `${note}:e`, "r:e"]
 const BANDONEON = {
+  tresdos: stab,
   marcato: stab,
   sincopa: (note) => [`${note}:e`, `${note}:e`, "r:q", `${note}:e`, `${note}:q`, "r:e"],
   milonga: (note) => [`${note}:w`],
+  yumba: (note) => [`${note}:q`, "r:q", `${note}:q`, "r:q"],
 }
 const PIANO = {
+  // Running eighths, the 3 + 3 + 2 thrown an octave up.
+  tresdos: (note) => Array.from({ length: 8 }, (_, i) => `${[0, 3, 6].includes(i) ? higher(note) : note}:e`),
   marcato: (note) => [`${note}:e`, "r:e", `${note}:e`, "r:e", `${note}:e`, "r:e", `${note}:e`, "r:e"],
   sincopa: (note) => [`${note}:e`, "r:e", "r:e", `${note}:e`, "r:q", "r:e", `${note}:e`],
   milonga: (note) => ["r:q", `${note}:q`, "r:q", `${note}:q`],
+  yumba: () => ["r:q", "D3:q", "r:q", "D3:q"],
 }
 // The right hand an octave above the bandoneón.
 const higher = (note) => note.replace(/\d/, (octave) => Number(octave) + 1)
@@ -154,14 +177,15 @@ const arpeggio = ([a, b, c]) => ["r:e", ...[a, b, c, b, a, b, c].map((n) => `${h
 const eight = (chords, bar, end) => chords.map((c, i) => (i === 7 ? end(c) : bar(c, i)))
 const inFours = (bars) => [bars.slice(0, 4), bars.slice(4)].map((half) => ({ notes: half.flat() }))
 
-function orchestra(chords, sung, sharp, pick) {
+function orchestra(chords, sung, sharp, pick, groove) {
   const before = chords[6]
-  const pattern = sharp ? [pick(["marcato", "sincopa"]), pick(["marcato", "sincopa"])] : ["milonga", "milonga"]
+  const ground = () => pick(["tresdos", "tresdos", "tresdos", "sincopa"])
+  const pattern = groove ? [groove, groove] : sharp ? [ground(), ground()] : ["milonga", "milonga"]
   const half = (i) => pattern[i < 4 ? 0 : 1]
   // The close: the dominant and the tonic struck twice (chan-chan), or one long chord.
   const close = (from, to) => (sharp ? [`${from}:q`, `${to}:q`, "r:h"] : [`${to}:w`])
 
-  const bass = eight(chords, (c, i) => BASS[half(i)](c), (c) => [`${before.root}:q`, `${c.root}:q`, "r:h"])
+  const bass = eight(chords, (c, i) => BASS[half(i)](c, chords[i + 1]), (c) => [`${before.root}:q`, `${c.root}:q`, "r:h"])
   // The violin waits, then sings a long line against the saxophone.
   const violin = eight(
     chords,
@@ -191,8 +215,9 @@ function orchestra(chords, sung, sharp, pick) {
     chords,
     (c, i) => {
       if (!sharp) return REST
-      if (i < 2) return ["r:q", `${CHICHARRA}:e`, `${CHICHARRA}:e`, "r:q", `${CHICHARRA}:e`, `${CHICHARRA}:e`]
-      return i % 2 ? ["r:q", `${GOLPE}:e`, "r:e", "r:q", `${GOLPE}:e`, `${GOLPE}:e`] : REST
+      // The chicharra scratches the 3 + 3 + 2; every fourth bar the wood answers.
+      if (i % 4 === 3) return ["r:q", `${GOLPE}:e`, "r:e", "r:q", `${GOLPE}:e`, `${GOLPE}:e`]
+      return [`${CHICHARRA}:e`, "r:q", `${CHICHARRA}:e`, "r:q", `${CHICHARRA}:e`, `${CHICHARRA}:e`]
     },
     () => [`${GOLPE}:q`, `${GOLPE}:q`, "r:h"],
   )
@@ -207,14 +232,71 @@ function orchestra(chords, sung, sharp, pick) {
   ]
 }
 
-function tango(next, pick) {
-  const sharp = next() < 0.55
+// The fugato of Fuga y misterio's kind (piazzolla.md, Fugato): four entries a fourth
+// apart, a subject in 3 + 3 + 2 moving by step, a counter-line under what has entered.
+const SUBJECTS = [
+  ["n:q.", "n:q.", "n:q", "n:e", "n:e", "n:e", "n:e", "n:e", "n:e", "n:q"],
+  ["n:e", "n:e", "n:e", "n:q", "n:e", "n:e", "n:e", "n:q.", "n:q.", "n:q"],
+  ["r:e", "n:e", "n:e", "n:q", "n:e", "n:q", "n:q.", "n:q.", "n:q"],
+]
+const ENTRIES = [["chord1", 0, 0], ["violin", 2, 3], ["lead", 4, -1], ["bass", 6, 2]]
+
+function fugato(voices, chords, own) {
+  const subject = own(SUBJECTS)
+  let walk = 7
+  const steps = subject.map(() => (walk += own([-1, -1, 1, 1, 2, -2])) - 7)
+  const lengths = { e: 1, q: 2, "q.": 3 }
+  for (const [voice, from, fourth] of ENTRIES) {
+    const low = voice === "bass" ? ",," : ""
+    let at = 0
+    let bar = from
+    const bars = Array.from({ length: 8 }, () => [])
+    subject.forEach((written, i) => {
+      const note = written.startsWith("r") ? written : written.replace("n", named(clamp(7 + fourth + steps[i]), chords[bar]) + low)
+      bars[bar].push(note)
+      at += lengths[written.split(":")[1]]
+      if (at % 8 === 0) bar++
+    })
+    for (let i = 0; i < 8; i++) {
+      if (bars[i].length) continue
+      // Before its entry a voice waits; after its subject it answers in quarters, downwards.
+      const top = nearest(clamp(9 - (i % 4)), chords[i])
+      bars[i] = i < from ? ["r:w"] : [0, 1, 2, 3].map((k) => `${named(clamp(top - k), chords[i])}${low}:q`)
+    }
+    voices.find((v) => v.voice === voice).lines = bars.map((notes) => ({ notes }))
+  }
+}
+
+// A tango in eight chapters around one theme, then another song. `levels` is one dynamic
+// a bar, `band` who plays. A chapter keeps the song's two ideas and finds its own third.
+const BAND = ["bass", "lead", "violin", "piano", "guitar", "chord1", "chord2", "chord3", "percussion"]
+const without = (...out) => BAND.filter((voice) => !out.includes(voice))
+const flat = (level) => Array(8).fill(level)
+const rising = (from, to) => Array.from({ length: 8 }, (_, bar) => Math.round(from + ((to - from) * bar) / 7))
+const BELLOWS = ["chord1", "chord2", "chord3"]
+const FORM = [
+  { name: "Ouverture", sharp: false, band: ["bass", ...BELLOWS], levels: rising(40, 65), layers: true },
+  { name: "Le thème", sharp: true, band: without("violin", "guitar", "percussion"), levels: [70, 70, 75, 75, 80, 80, 85, 75] },
+  { name: "La fugue", sharp: true, band: ["bass", "lead", "violin", "chord1"], levels: rising(65, 100), fugue: true },
+  { name: "Le chant", sharp: false, band: without("percussion", "piano"), levels: [55, 60, 70, 75, 85, 75, 60, 50] },
+  { name: "Solo de violon", sharp: false, band: ["bass", "violin", "piano", "guitar"], levels: [60, 65, 75, 80, 90, 80, 65, 55], solo: true },
+  { name: "La montée", sharp: true, band: without(), levels: rising(55, 110), groove: "yumba" },
+  { name: "Le sommet", sharp: true, band: without(), levels: [110, 110, 100, 115, 115, 120, 120, 110], up: 1, wild: true },
+  { name: "Le retour", sharp: false, band: without("percussion"), levels: [75, 70, 62, 55, 50, 45, 40, 35], thinning: true },
+]
+
+function tango(next, pick, { chapter = 1, theme = next } = {}) {
+  const part = FORM[chapter % FORM.length]
+  const sharp = part.sharp
   const chords = sharp ? CIRCLE : LAMENT
-  // One rhythm and one shape, carried down the harmony: that is the sequence.
-  const move = () => pick([-3, -2, -1, 1, 2, 3])
-  const shape = () => ({ cells: pick(sharp ? RITMICO : CANTABILE), contour: [0, move(), move(), move(), move()] })
-  const first = shape()
-  const second = shape()
+  // The theme belongs to the song: the same seed gives the same two ideas in every chapter.
+  const own = (from) => from[Math.floor(theme() * from.length)]
+  const move = () => own([-3, -2, -1, 1, 2, 3])
+  const idea = (cells) => ({ cells: own(cells), contour: [0, move(), move(), move(), move()] })
+  const themes = [idea(RITMICO), idea(RITMICO), idea(CANTABILE), idea(CANTABILE)]
+  const [first, second] = sharp ? themes : themes.slice(2)
+  const fresh = () => pick([-3, -2, -1, 1, 2, 3])
+  const shape = () => ({ cells: pick(sharp ? RITMICO : CANTABILE), contour: [0, fresh(), fresh(), fresh(), fresh()] })
   const ending = { cells: sharp ? ["n:q", "n:q", "r:h"] : ["n:w"], contour: [0, -3] }
   const third = shape()
   // Three ways to build eight bars out of those ideas.
@@ -227,11 +309,47 @@ function tango(next, pick) {
     ending,
   ]
   const sung = cadence(sharp ? melody(plan, chords, pick) : singing(plan, chords, pick), sharp, pick)
+  // At the climax the long notes cry out: a growl, a fall at the end of the phrase.
+  if (part.wild)
+    sung.forEach((bar, i) =>
+      bar.forEach((note, n) => {
+        if (/:(h|h\.|q\.)$/.test(note) && !note.startsWith("r")) sung[i][n] = `${note}${pick(["!growl", "!vib!swell", "!sfp", "!scoop!growl"])}`
+      }),
+    )
+  const voices = orchestra(chords, sung, sharp, pick, part.groove)
+  if (part.fugue) fugato(voices, chords, pick)
+  if (part.solo) {
+    // The violin takes the song the saxophone would have sung.
+    const violin = voices.find((v) => v.voice === "violin")
+    violin.lines = sung.map((notes) => ({ notes }))
+  }
+  voices.forEach((v, index) => {
+    // Bars are written one a line so that each carries its own dynamic.
+    const notes = v.lines.flatMap((line) => line.notes)
+    const bars = [[]]
+    let filled = 0
+    for (const note of notes) {
+      if (filled === 8) (bars.push([]), (filled = 0))
+      bars.at(-1).push(note)
+      filled += { e: 1, q: 2, "q.": 3, h: 4, "h.": 6, w: 8 }[note.split("!")[0].split(":")[1]]
+    }
+    // As the song ends, the chairs empty one by one.
+    const leaves = part.thinning && !["bass", "lead"].includes(v.voice) ? Math.max(3, 8 - (index % 5)) : 8
+    v.lines = bars.map((bar, i) => {
+      // In the opening the bellows come in two bars after the bass, one reed at a time.
+      const waits = part.layers && BELLOWS.includes(v.voice) ? 2 * (BELLOWS.indexOf(v.voice) + 1) : 0
+      const playing = part.band.includes(v.voice) && i < leaves && i >= waits
+      return { notes: playing ? bar : REST, before: `level(${part.levels[i]}) { `, after: " }" }
+    })
+  })
   return {
-    bpm: sharp ? pick([120, 126, 132]) : pick([84, 92]),
+    bpm: sharp ? 126 : 88,
     bars: 8,
-    mark: sharp ? "Nuevo tango, marcato" : "Nuevo tango, cantabile",
-    voices: orchestra(chords, sung, sharp, pick),
+    mark: `${part.name}, ${sharp ? "marcato" : "cantabile"}`,
+    name: part.name,
+    voices: part.up
+      ? voices.map((v) => ({ ...v, lines: v.lines.map((l) => ({ ...l, before: `transpose(${part.up}) { ${l.before}`, after: `${l.after} }` })) }))
+      : voices,
   }
 }
 if (typeof module !== "undefined") module.exports = { tango }

@@ -6,10 +6,10 @@ pub enum ResolveError { DegreeWithoutKey, DegreeZero }
 
 /// `part` is the branch of the parallel block: 0 bass, 1 the saxophone, 2 and above the
 /// bandoneón.
-pub struct Event { onset: rational.Rational, dur: rational.Rational, midi: i32, part: u64, path: Vec<u64>, how: u64 = 0 }
+pub struct Event { onset: rational.Rational, dur: rational.Rational, midi: i32, part: u64, path: Vec<u64>, how: u64 = 0, level: u64 = 100 }
 
 @derive(Copy)
-pub struct Context { tonic: Option<i32> = .None, minor: bool = false, transpose: i32 = 0, diatonic: i32 = 0, part: u64 = 0, how: u64 = 0 }
+pub struct Context { tonic: Option<i32> = .None, minor: bool = false, transpose: i32 = 0, diatonic: i32 = 0, part: u64 = 0, how: u64 = 0, level: u64 = 100 }
 
 pub struct Resolved { events: Vec<Event>, bpm: i64 = 120 }
 
@@ -32,7 +32,7 @@ fn walk(m: Music, onset: rational.Rational, ctx: Context, mut path: Vec<u64>, mu
                 .Chromatic { letter, acc, octave } => 12 * (octave + 1) + letter_pc(letter) + acc
                 .Degree { alter, number, shift } => degree_midi(ctx, number, alter, shift)?
             }
-            out.events.push(Event { onset: onset.clone(), dur: dur.clone(), midi: midi + ctx.transpose, part: ctx.part, path: path.clone(), how: ctx.how })
+            out.events.push(Event { onset: onset.clone(), dur: dur.clone(), midi: midi + ctx.transpose, part: ctx.part, path: path.clone(), how: ctx.how, level: ctx.level })
         }
         .Rest { .. } => {}
         .Seq { items } => {
@@ -65,6 +65,7 @@ fn walk(m: Music, onset: rational.Rational, ctx: Context, mut path: Vec<u64>, mu
                 .Transpose { n } => { inner.transpose += n }
                 .Diatonic { n } => { inner.diatonic += n }
                 .Play { how } => { inner.how = how }
+                .Level { percent } => { inner.level = percent }
             }
             path.push(0)
             walk(body, onset, inner, mut path, mut out)?
