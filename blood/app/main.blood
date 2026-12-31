@@ -10,6 +10,6 @@ pub fn main() fails { std.sys.IoError, std.Malformed, ParseError, ResolveError, 
         for e in r.events {
             std.sys.Stdio.write_out("${e.onset.to_ratio_str()} ${e.dur.to_ratio_str()} ${e.midi}\n")?
         }
-        if args.len() > 1 { std.sys.Fs.write(args[1], render(r, .Additive)?)? }
+        if args.len() > 1 { std.sys.Fs.write(args[1], render(r, .Additive, [])?)? }
     }
 }

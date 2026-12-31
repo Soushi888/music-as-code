@@ -42,7 +42,7 @@ pub fn muse_render(text: [u8], mut out: [u8]) -> u32 {
     let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
     let m = parse(s) catch { _ => return 0 }
     let r = resolve(m) catch { _ => return 0 }
-    let wav = render(r, .Additive) catch { _ => return 0 }
+    let wav = render(r, .Additive, []) catch { _ => return 0 }
     if wav.len() > out.len() { return 0 }
     for i in 0..wav.len() { out[i] = wav[i] }
     wav.len().to_u32()
@@ -51,11 +51,17 @@ pub fn muse_render(text: [u8], mut out: [u8]) -> u32 {
 /// The same door with the played voices: six dials, then 1 for the simulated reed or 2 for
 /// the tango pair, saxophone and bandoneón.
 @export("muse_blow")
-pub fn muse_blow(text: [u8], dials: [u8], mut out: [u8]) -> u32 {
+pub fn muse_blow(text: [u8], dials: [u8], mut out: [u8]) -> u32 { played(text, dials, [], mut out) }
+
+/// `muse_blow` with a bank of recordings for the saxophone, as `bank.ts` writes it.
+@export("muse_play")
+pub fn muse_play(text: [u8], dials: [u8], bank: [u8], mut out: [u8]) -> u32 { played(text, dials, bank, mut out) }
+
+fn played(text: [u8], dials: [u8], bank: [u8], mut out: [u8]) -> u32 {
     let s = std.text.from_utf8_slice(text) catch { Malformed => return 0 }
     let m = parse(s) catch { _ => return 0 }
     let r = resolve(m) catch { _ => return 0 }
-    let wav = render(r, voice_for(dials)) catch { _ => return 0 }
+    let wav = render(r, voice_for(dials), bank) catch { _ => return 0 }
     if wav.len() > out.len() { return 0 }
     for i in 0..wav.len() { out[i] = wav[i] }
     wav.len().to_u32()

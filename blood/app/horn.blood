@@ -1,0 +1,128 @@
+/// The recorded saxophone: a bank of real alto notes, read at the pitch the phrase asks for.
+///
+/// `bank.ts` writes the bank. Every recording in it is laid on one clock: frame `f` of the
+/// note `m` holds the fundamental at phase `f * midi_hz(m) / 48000`, counted in cycles. So
+/// any two recordings read at the same phase stay locked together: a soft and a loud take
+/// can be mixed, and one note can melt into the next, without beating.
+namespace muse
+
+pub const HORN_LOW: i32 = 49
+const HORN_HIGH: i32 = 80
+/// Kept of each recording, and the most a bank can hold: 32 notes, soft and loud, twice.
+const HORN_FRAMES: u64 = 180_000
+const HORN_BYTES: u64 = 46_080_000
+/// Past the end, a held note goes back by whole cycles, melting over this many frames.
+const HORN_MELT: f64 = 14_400.0
+const HORN_HELD: f64 = 60_000.0
+
+pub fn is_horn(bank: [u8]) -> bool { bank.len() == HORN_BYTES }
+
+/// One recording being read. Only the newest one sings; the others fade where they were.
+@derive(Copy)
+struct Reader { key: i32 = 49, hz: f64 = 138.6, turn: u64 = 0, from: f64 = 0.0, gain: f64 = 0.0, level: f64 = 0.0, rising: f64 = 0.0 }
+
+struct Horn { readers: [Reader; 4], newest: u64 = 0, turn: u64 = 0, note: u64 = 999_999, dark: f64 = 0.0 }
+
+fn Horn.new(take: u64) -> Horn {
+    Horn { readers: [Reader {}; 4], turn: take }
+}
+
+fn nearest_key(hz: f64) -> i32 {
+    let key = HORN_LOW
+    while key < HORN_HIGH && hz > midi_hz(key) * 1.029302 { key += 1 }
+    key
+}
+
+/// Starts a recording: from its own attack when `tongued`, else inside its held part.
+fn Horn.start(mut h: Horn, key: i32, phase: f64, tongued: bool, held: f64, level: f64) {
+    let hz = midi_hz(key)
+    let whole = std.f64.floor(phase)
+    let skipped = if tongued { 0.0 } else { std.f64.floor(held * hz) }
+    h.newest = (h.newest + 1u64) % 4u64
+    h.readers[h.newest] = Reader {
+        key, hz, turn: h.turn % 2u64
+        from: skipped - whole
+        gain: 0.0
+        level
+        // Two milliseconds hide the cut into an attack without softening it.
+        rising: if tongued { 1.0 / 96.0 } else { 1.0 / 1050.0 }
+    }
+}
+
+fn pcm(bank: [u8], at: u64) -> f64 {
+    let word = bank[at * 2].to_u64() + bank[at * 2 + 1].to_u64() * 256u64
+    if word >= 32768u64 { (word.to_f64() - 65536.0) / 32768.0 } else { word.to_f64() / 32768.0 }
+}
+
+/// Between two frames, by the cubic through their neighbours.
+fn between(bank: [u8], first: u64, at: f64) -> f64 {
+    let whole = at.to_u64()
+    let x = at - whole.to_f64()
+    let i = first + whole
+    let a = pcm(bank, if whole == 0u64 { i } else { i - 1u64 })
+    let b = pcm(bank, i)
+    let c = pcm(bank, i + 1u64)
+    let d = pcm(bank, i + 2u64)
+    b + 0.5 * x * (c - a + x * (2.0 * a - 5.0 * b + 4.0 * c - d + x * (3.0 * (b - c) + d - a)))
+}
+
+/// One recording at `cycles` from its start, for as long as the note is held.
+fn recorded(bank: [u8], key: i32, hz: f64, loud: bool, turn: u64, cycles: f64) -> f64 {
+    let slot = (key - HORN_LOW).to_u64() * 4u64 + (if loud { 2u64 } else { 0u64 }) + turn
+    let first = slot * HORN_FRAMES
+    let pace = SAMPLE_RATE.to_f64() / hz
+    let end = HORN_FRAMES.to_f64() - 8.0
+    let back = std.f64.floor((end - HORN_MELT - HORN_HELD) / pace) * pace
+    let at = std.num.max(cycles, 0.0) * pace
+    while at >= end { at -= back }
+    let x = between(bank, first, at)
+    let melt = (at - (end - HORN_MELT)) / HORN_MELT
+    if melt <= 0.0 { return x }
+    x * (1.0 - melt) + between(bank, first, at - back) * melt
+}
+
+/// The next sample. `loud` goes from the soft recording to the loud one, `air` weighs what
+/// lies above the first formant, `broken` adds the second tone of a split note.
+fn Horn.step(mut h: Horn, bank: [u8], phase: f64, level: f64, loud: f64, air: f64, broken: f64) -> f64 {
+    let sum = 0.0
+    for k in 0..4 {
+        let r = h.readers[k]
+        if k == h.newest {
+            h.readers[k].level = level
+            h.readers[k].gain = std.num.min(r.gain + r.rising, 1.0)
+        } else {
+            h.readers[k].gain = std.num.max(r.gain - 1.0 / 1050.0, 0.0)
+        }
+        let weight = h.readers[k].gain * h.readers[k].level
+        if weight > 0.00001 {
+            let cycles = phase + r.from
+            let x = 0.0
+            if loud < 1.0 { x += (1.0 - loud) * recorded(bank, r.key, r.hz, false, r.turn, cycles) }
+            if loud > 0.0 { x += loud * recorded(bank, r.key, r.hz, true, r.turn, cycles) }
+            if broken > 0.0 {
+                let upper: i32 = std.num.min(r.key + 7, HORN_HIGH)
+                x = 0.75 * x + broken * recorded(bank, upper, midi_hz(upper), true, r.turn, cycles * 1.52)
+            }
+            sum += x * weight
+        }
+    }
+    h.dark += (sum - h.dark) * 0.145
+    h.dark + (sum - h.dark) * air
+}
+
+/// Follows the phrase: a new note starts a recording, and a pitch that travels (a fall, a
+/// scoop, a glissando) passes from one recorded note to the next, as fingers do.
+fn Horn.follow(mut h: Horn, note: u64, key: i32, hz: f64, phase: f64, tongued: bool, held: f64, level: f64) {
+    let far = hz / h.readers[h.newest].hz
+    if note != h.note {
+        h.note = note
+        if tongued { h.turn += 1u64 }
+        let away = hz / midi_hz(key)
+        let start = if away > 1.0718 || away < 0.933 { nearest_key(hz) } else { std.num.max(std.num.min(key, HORN_HIGH), HORN_LOW) }
+        h.start(start, phase, tongued, held, level)
+    } else if h.readers[h.newest].gain >= 1.0 && (far > 1.0718 || far < 0.933) {
+        let next = nearest_key(hz)
+        if next != h.readers[h.newest].key { h.start(next, phase, false, held, level) }
+    }
+}
+

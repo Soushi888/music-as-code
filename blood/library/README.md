@@ -27,6 +27,13 @@ Original phrases in the manner of Astor Piazzolla. Nothing of his is quoted.
 - **Accompaniments**, one per half: marcato (four in the bass under 3+3+2), síncopa, slow milonga.
 - The full sourced reference is in `piazzolla.md`.
 
+## The recorded saxophone
+
+The radio plays its alto from Weresax by Karoryfer, 256 recordings of a real alto saxophone, given to the public domain (CC0).
+They are not in git: unpack them so that `.local/samples/weresax/Weresax/Samples/alto` holds the WAV files, and `bun bank.ts` writes the bank the engine reads (the server does it when the bank is missing).
+Without them the saxophone is the synthetic one.
+The code that reads them is `app/horn.blood`.
+
 ## Not here yet
 
 Countermelody, rubato, the *chicharra* and other noises, a fugal second section.

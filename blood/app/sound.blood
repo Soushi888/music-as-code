@@ -20,7 +20,8 @@ fn ns(b: rational.Rational, bpm: i64) -> u64 {
     (b.to_f64() * 60_000_000_000.0 / bpm.to_f64()).to_u64()
 }
 
-pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
+/// `bank` holds the recorded saxophone, or nothing: then the lead is synthetic.
+pub fn render(r: Resolved, voice: Voice, bank: [u8]) -> Vec<u8> fails { audio.Error } {
     let end: u64 = 0
     for e in r.events { end = std.num.max(end, ns(e.onset.add(e.dur), r.bpm)) }
     let sc = audio.Score.new(audio.Groove.straight(r.bpm.to_f64()), audio.Key.minor(5), end + 1_500_000_000)
@@ -52,14 +53,15 @@ pub fn render(r: Resolved, voice: Voice) -> Vec<u8> fails { audio.Error } {
         }
         .Sax(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
-            let lead = room(sax_phrase(swung(r.events, r.bpm, tone.swing), total, tone), tone.room)
-            level(mut lead, 0.40f32)
+            let lead = room(sax_phrase(swung(r.events, r.bpm, tone.swing), total, tone, bank), tone.room)
+            // A recording has sharper peaks: it needs more of them to sound as loud.
+            level(mut lead, if is_horn(bank) { 0.58f32 } else { 0.40f32 })
             add_centred(mut mixed.samples, 0u64, lead)
         }
         .Tango(tone) => {
             let total = (end.to_f64() + 1_500_000_000.0) / 1_000_000_000.0
-            let lead = room(sax_phrase(accented(swung(r.events, r.bpm, 0.0), r.bpm), total, tone), tone.room)
-            level(mut lead, 0.32f32 * loudest(r.events, 1u64, 1u64) + 0.0001f32)
+            let lead = room(sax_phrase(accented(swung(r.events, r.bpm, 0.0), r.bpm), total, tone, bank), tone.room)
+            level(mut lead, (if is_horn(bank) { 0.46f32 } else { 0.32f32 }) * loudest(r.events, 1u64, 1u64) + 0.0001f32)
             add_centred(mut mixed.samples, 0u64, lead)
             quintet(mut mixed.samples, r.events, r.bpm, total, tone.room)
             let top = 0.0001f32

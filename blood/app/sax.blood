@@ -40,7 +40,12 @@ pub fn sax_note(midi: i32, seconds: f64) -> Vec<f32> {
 /// The captured alto, played as a phrase by someone: the line swells towards its middle and
 /// the tone opens as it gets louder, a note starts with the captured attack, some are
 /// leaned into from the step above, some ghosted, a last note may fall away.
-pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
+///
+/// With a bank of recordings (see `horn.blood`) the same player blows a real alto: pitch,
+/// dynamics and gestures are decided here either way. Without one, the harmonics are summed.
+pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f32> {
+    let real = is_horn(bank)
+    let horn = Horn.new(tone.take)
     let table = captured_alto()
     let bitten = captured_alto_attack()
     let at = alto_notes()
@@ -76,6 +81,8 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
     let now: [f64; 20] = [0.0; 20]
     let drift = 0.0
     let drifting = 0.0
+    let leaning = 0.0
+    let mood = 0.0
     for i in 0..frames {
         let t = i.to_f64() / rate
         while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
@@ -84,6 +91,9 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let own = salt + note * 7
         let wanted = 0.0
         let bite = 0.0
+        let tongued = false
+        let touching = false
+        let closing = false
         let dynamic = 0.8
         let how = if playing { line[note].how } else { 0u64 }
         // How far through the note we are, and the seconds left of it.
@@ -92,9 +102,10 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let written = how != 0u64
         let free = ornaments && !written
         if playing {
-            let touching = note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.03
-            let tongued = !has(how, 15u64) && (!touching || (!written && quirk(own + 5) > 1.0 - 1.5 * fancy))
-            let touch = if tongued { 0.25 + 0.75 * std.num.min(age / 0.028, 1.0) } else { 1.0 }
+            touching = is_touching(line, note)
+            tongued = is_tongued(line, note, salt, fancy, real)
+            // A recording brings its own attack.
+            let touch = if tongued && !real { 0.25 + 0.75 * std.num.min(age / 0.028, 1.0) } else { 1.0 }
             let last = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.03
             let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.09, 1.0) } else { 1.0 }
             // The arc of the phrase, then the note's own weight.
@@ -112,10 +123,15 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             if has(how, 7u64) { wanted *= 0.65 }
             if has(how, 13u64) { wanted *= 1.8 * std.f64.pow(2.0, 0.0 - age / 0.03) }
             if has(how, 1u64) { wanted *= std.num.min(left / 0.25, 1.0) }
+            // The tongue closes the reed for a moment before it lets the next note go.
+            if real && note + 1 < line.len() && is_touching(line, note + 1) && is_tongued(line, note + 1, salt, fancy, real) {
+                closing = left < 0.035
+                wanted *= std.num.min(left / 0.035, 1.0)
+            }
             bite = if tongued { std.num.max(1.0 - age / 0.11, 0.0) } else { 0.0 }
             // The arrastre: an accented tango note is dragged into from further below.
             let drag = if line[note].accent > 1.0 { 0.9 } else { 0.45 }
-            let scoop = if touching { 0.0 } else { std.num.max(1.0 - age / 0.09, 0.0) * drag }
+            let scoop = if touching { 0.0 } else { std.num.max(1.0 - age / 0.09, 0.0) * drag * (if real { 0.3 } else { 1.0 }) }
             // An appoggiatura: now and then the note is leaned into from a tone above.
             let grace = if free && line[note].seconds > 0.5 && age < 0.085 && quirk(own + 7) > 1.0 - 1.1 * fancy { 2 } else { 0 }
             // A fall: the last note before a breath sometimes drops away.
@@ -138,16 +154,29 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
             let glide: f64 = if written { 0.02 } else if tongued { 0.01 } else { 0.003 }
             hz = if hz == 0.0 || !touching { target } else { hz + (target - hz) * glide }
         }
-        level += (wanted - level) * (if wanted > level { 0.0035 * (1.0 + 0.5 * quirk(own + 3)) } else { 0.0014 })
+        if real && playing && tongued && note != horn.note {
+            level = wanted
+            open = wanted
+        }
+        level += (wanted - level) * (if wanted > level { 0.0035 * (1.0 + 0.5 * quirk(own + 3)) } else if closing { 0.004 } else { 0.0014 })
         // Louder is brighter, and the reed takes a moment to open.
         open += (wanted - open) * 0.0012
         let late = std.num.min(std.num.max((age - 0.22) / 0.45, 0.0), 1.0)
         let depth: f64 = 0.013 * tone.vibrato * late * (1.0 + 0.3 * quirk(own + 9))
         // Molto vibrato starts early and wide; senza vibrato stills the lip.
         if has(how, 11u64) { depth = 0.032 * std.num.min(age / 0.2, 1.0) }
+        // A recorded player already lives: the lip adds little, late. Measured on a real alto,
+        // about 7 cents each way; `!vib` asks for twice that. The breath wavers on its own, never in time with it.
+        if real {
+            depth = 0.0075 * tone.vibrato * late
+            if has(how, 11u64) { depth = 0.0085 * std.num.min(std.num.max((age - 0.15) / 0.3, 0.0), 1.0) }
+        }
         if has(how, 12u64) { depth = 0.0 }
         // The lip is never still: a new small target ten times a second, reached slowly.
         if i % 4800 == 0 { drifting = 0.0022 * quirk(i + salt) }
+        // Nor is the air: the tone opens and closes a little, several times in a held note.
+        if i % 9600 == 0 { leaning = quirk(i * 3 + salt) }
+        mood += (leaning - mood) * 0.0004
         drift += (drifting - drift) * 0.0006
         // The vibrato quickens as the note goes on, and moves the loudness too.
         // Measured on tenor and alto players: their vibrato sits near 4 to 5 a second.
@@ -169,11 +198,22 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         // The altissimo is thin: few partials are left up there.
         if playing && line[note].midi >= 81 { shade *= 0.7 }
         let weight = 1.0
-        for h in 0..20 {
+        if real {
+            if playing { horn.follow(note, line[note].midi, hz, phase, tongued, 0.45 + 0.15 * quirk(own + 10), level) }
+            // The colour comes from which recording is heard, then from how open the tone is.
+            let loud = std.num.min(std.num.max((open - 0.4) / 0.3 + 0.3 * mood, 0.0), 1.0)
+            if has(how, 5u64) || has(how, 13u64) || has(how, 14u64) { loud = 1.0 }
+            if has(how, 7u64) || swallowed { loud = 0.0 }
+            let shine = (0.55 + 0.9 * tone.bright) * (1.0 + 0.4 * mood)
+            if has(how, 7u64) { shine *= 0.4 }
+            if swallowed { shine *= 0.3 }
+            let broken: f64 = if has(how, 14u64) { 0.6 } else { 0.0 }
+            sum = horn.step(bank, phase, level, loud, shine, broken)
+        } else { for h in 0..20 {
             now[h] += (levels[h] * (1.0 - bite) + start_of[h] * bite - now[h]) * 0.004
             sum += now[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
             weight *= shade
-        }
+        } }
         noise = (noise * 1103515245 + 12345) % 2147483648
         let hiss = noise.to_f64() / 1073741824.0 - 1.0
         let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
@@ -185,7 +225,7 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         }
         if has(how, 6u64) { rasp *= std.num.min(std.num.max(0.55 + 1.3 * std.f64.sin(6.283185307179586 * 23.0 * t), 0.05), 1.0) }
         // A split tone: a second note breaks out of the first, not quite in tune with it.
-        if has(how, 14u64) {
+        if has(how, 14u64) && !real {
             sum += 0.55 * std.f64.sin(6.283185307179586 * phase * 1.52) + 0.3 * std.f64.sin(6.283185307179586 * phase * 2.53)
         }
         // A puff of air starts a tongued note and dies in a few hundredths of a second.
@@ -193,9 +233,30 @@ pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
         let subtone = if has(how, 7u64) { 0.35 } else { 0.0 }
         let knock = if has(how, 13u64) { 0.9 * puff } else { 0.0 }
         let breathing = air.step(hiss) * (0.06 * tone.breath + 0.05 * subtone) + chiff.step(hiss) * (0.3 * puff * tone.breath + knock)
-        out.push(((sum * 0.11 * rasp * (1.0 + 0.09 * wave * late) + breathing) * level).to_f32())
+        // The recordings already carry their level, each its own while one melts into the next.
+        let tube = if real { sum } else { sum * 0.11 * level }
+        let tremolo = if real { 0.2 * mood * late } else { 0.09 * wave * late }
+        out.push((tube * rasp * (1.0 + tremolo) + breathing * level).to_f32())
     }
     out
+}
+
+/// Does this note start where the one before ends?
+fn is_touching(line: Vec<Blown>, note: u64) -> bool {
+    note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.03
+}
+
+/// Is this note started with the tongue? After a silence always; inside a line when it is
+/// not slurred and the player feels like it. On the recordings the tongue is the rule, since
+/// that is where a real attack is heard: only `!slur`, the end of a glissando and, with
+/// some fancy, one plain note in four are joined to the note before.
+fn is_tongued(line: Vec<Blown>, note: u64, salt: u64, fancy: f64, real: bool) -> bool {
+    let how = line[note].how
+    if real && is_touching(line, note) {
+        let joined = how == 0u64 && quirk(salt + note * 7 + 5) < 1.2 * fancy - 1.1
+        return !has(how, 15u64) && !has(line[note - 1].how, 4u64) && !joined
+    }
+    !has(how, 15u64) && (!is_touching(line, note) || (how == 0u64 && quirk(salt + note * 7 + 5) > 1.0 - 1.5 * fancy))
 }
 
 /// A number from -1 to 1 that depends only on its seed: a player's quirk, the same at

@@ -1,5 +1,6 @@
 import { engraveOwn } from "./serve.ts"
 import { MOODS } from "./moods.js"
+import { bank, BANK_BYTES } from "./bank.ts"
 import { expect, test } from "bun:test"
 const { score } = require("./score.js")
 
@@ -159,3 +160,33 @@ test("a tango song has eight chapters on one theme, each with its own band and d
   const again = await engravePiece(100 + 1, "tango", 255, { chapter: 1, song: 7 })
   expect(again.notation).toBe(chapters[1].notation)
 }, 200000)
+
+/** A stand-in for the recordings, which are not in git: one sawtooth a note, laid out as bank.ts lays them. */
+function inventedBank(): Uint8Array {
+  const frames = 180_000, samples = new Int16Array(BANK_BYTES / 2)
+  for (let slot = 0; slot < samples.length / frames; slot++) {
+    const cyclesPerFrame = (440 * 2 ** ((49 + (slot >> 2) - 69) / 12)) / 48_000
+    for (let frame = 0; frame < frames; frame++) samples[slot * frames + frame] = (((frame * cyclesPerFrame) % 1) - 0.5) * 12_000
+  }
+  return new Uint8Array(samples.buffer)
+}
+
+test("with a bank of recordings the saxophone is heard from them, not from the synthetic voice", async () => {
+  const recordedFile = await bank()
+  const recordings = recordedFile ? await Bun.file(recordedFile).bytes() : inventedBank()
+  const notation = "tempo(96) { time(4/4) { key(F minor) { 5:q!scoop 4:e 3:e!slur 1:h!fall } } }"
+  const text = new TextEncoder().encode(notation + "\n"), dials = Uint8Array.from([0, 0, 50, 50, 0, 40, 0]), size = 16_000_000
+  const [textAt, dialsAt, bankAt, wavAt] = [text.length, dials.length, recordings.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  for (const [bytes, at] of [[text, textAt], [dials, dialsAt], [recordings, bankAt]] as const) new Uint8Array(engine.memory.buffer).set(bytes, at)
+  const play = (bankLength: number) => {
+    const length = engine.muse_play(textAt, text.length, dialsAt, dials.length, bankAt, bankLength, wavAt, size) >>> 0
+    return new Int16Array(new Uint8Array(engine.memory.buffer).slice(wavAt + 44, wavAt + length).buffer)
+  }
+  const recorded = play(recordings.length), withoutBank = play(0), synthetic = blow(notation, 0)
+  for (const [at, n] of [[textAt, text.length], [dialsAt, dials.length], [bankAt, recordings.length], [wavAt, size]]) engine.blood_free(at, n)
+
+  expect(withoutBank).toEqual(synthetic)
+  expect(recorded.length).toBe(synthetic.length)
+  expect(loudness(recorded)).toBeGreaterThan(100)
+  expect(loudness(recorded.map((sample, i) => sample - synthetic[i]))).toBeGreaterThan(0.5 * loudness(synthetic))
+}, 60000)
