@@ -3,6 +3,7 @@
  * with the engine in ../muse.wasm, measures them and any recording found in
  * ../.local/reference-sax, and writes ../.local/sax-bench/index.html.
  */
+import { bank } from "../bank.ts"
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import { measure, note, RATE, split, type Measures } from "./measure"
 
@@ -64,12 +65,23 @@ Une deuxième prise : ajoute « -2 » (grave-doux-2.wav). Puis : \`bun bench/sax
 /** `answers` names the bench sound a recording was picked for. */
 type Sound = { id: string; label: string; wav: Uint8Array; picture: string; measures: Measures; answers?: string }
 
+/** The recorded notes in the engine's memory, once; empty (the synthetic voice) without them or with SYNTHETIC=1. */
+let loaded: Promise<{ at: number; length: number }> | undefined
+const recorded = (engine: any) => (loaded ??= (async () => {
+  const file = process.env.SYNTHETIC ? null : await bank()
+  const bytes = file ? await Bun.file(file).bytes() : new Uint8Array(0)
+  const at = engine.blood_alloc(Math.max(bytes.length, 1), 16) >>> 0
+  new Uint8Array(engine.memory.buffer).set(bytes, at)
+  return { at, length: bytes.length }
+})())
+
 async function render(engine: any, text: string): Promise<Uint8Array> {
   const input = new TextEncoder().encode(text + "\n"), size = 16_000_000
   const [from, at, to] = [input.length, DIALS.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
   new Uint8Array(engine.memory.buffer).set(input, from)
   new Uint8Array(engine.memory.buffer).set(DIALS, at)
-  const length = engine.muse_blow(from, input.length, at, DIALS.length, to, size) >>> 0
+  const recordings = await recorded(engine)
+  const length = engine.muse_play(from, input.length, at, DIALS.length, recordings.at, recordings.length, to, size) >>> 0
   const wav = new Uint8Array(engine.memory.buffer).slice(to, to + length)
   engine.blood_free(from, input.length); engine.blood_free(at, DIALS.length); engine.blood_free(to, size)
   if (!length) throw new Error(`le moteur n'a rien rendu pour ${text}`)
@@ -195,7 +207,7 @@ table { border-collapse: collapse; margin-top: 14px } th, td { border: 1px solid
 .harmonics { font-size: 13px }
 </style></head><body>
 <h1>Banc du saxophone</h1>
-<p>Notre voix : <code>muse_blow</code>, réglages ${DIALS.join(" ")} (jazz de la radio, sans réverbération). Spectrogrammes de 0 à 10 kHz, chaque son ramené au même pic.</p>
+<p>Notre voix : <code>muse_play</code>, réglages ${DIALS.join(" ")} (jazz de la radio, sans réverbération). Spectrogrammes de 0 à 10 kHz, chaque son ramené au même pic.</p>
 ${verdict}
 ${ours.map((o) => section(o.label, [["Nous", o], ...pairs.filter(([a]) => a === o).map(([, r]) => [r.id, r] as [string, Sound])])).join("\n")}
 ${alone.map((r) => section(`Référence sans vis-à-vis : ${r.id}`, [[r.id, r]])).join("\n")}
