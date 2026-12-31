@@ -1,0 +1,173 @@
+/// A saxophone as a physical model: a breath, a reed and a bore that is a delay line.
+/// After the STK `Saxofony` waveguide (Scavone, Cook). One instrument plays a whole phrase,
+/// so a note starts in whatever the bore was doing: that is what a slur is.
+namespace muse
+
+/// Each dial runs from 0 to 100.
+@derive(Copy)
+pub struct Tone { breath: f64, growl: f64, vibrato: f64, bright: f64, swing: f64, room: f64, fancy: f64 = 0.5, take: u64 = 0 }
+
+pub fn Tone.from_dials(dials: [u8]) -> Tone {
+    let at: [f64; 6] = [0.3, 0.0, 0.4, 0.5, 0.4, 0.3]
+    for i in 0..std.num.min(dials.len(), 6u64) { at[i] = std.num.min(dials[i], 100u8).to_u64().to_f64() / 100.0 }
+    // How much the player adds that nobody wrote, and which take this is: the same take
+    // is always played the same way.
+    let fancy = if dials.len() > 7u64 { std.num.min(dials[7], 100u8).to_u64().to_f64() / 100.0 } else { 0.5 }
+    let take = if dials.len() > 8u64 { dials[8].to_u64() } else { 0u64 }
+    Tone { breath: at[0], growl: at[1], vibrato: at[2], bright: at[3], swing: at[4], room: at[5], fancy, take }
+}
+
+/// Start and length in seconds.
+@derive(Copy)
+pub struct Blown { start: f64, seconds: f64, midi: i32, accent: f64 = 1.0, drama: f64 = 0.0, how: u64 = 0, level: f64 = 1.0 }
+
+/// Swing delays each off-beat eighth and shortens it by as much.
+pub fn swung(events: Vec<Event>, bpm: i64, swing: f64) -> Vec<Blown> {
+    let line: Vec<Blown> = []
+    let late = swing * 30.0 / bpm.to_f64() / 3.0
+    let count = 0u64
+    for e in events {
+        if is_lead(e) {
+            count += 1u64
+            let beat = e.onset.to_f64()
+            let off = (beat * 2.0).to_i64() % 2 == 1
+            // Nobody is a clock: a little early or late, and long notes sit back.
+            let lean = if count > 1u64 { 0.012 * quirk(count * 13 + e.midi.to_u64()) + (if seconds(e.dur, bpm) > 0.5 { 0.018 } else { 0.0 }) } else { 0.0 }
+            let start = seconds(e.onset, bpm) + lean
+            let length = seconds(e.dur, bpm)
+            line.push(Blown {
+                start: if off { start + late } else { start }
+                seconds: if off { length - late } else { length + late }
+                midi: e.midi
+                how: e.how
+                level: e.level.to_f64() / 100.0
+            })
+        }
+    }
+    line
+}
+
+struct Bore { line: Vec<f64>, at: u64 = 0 }
+
+/// Reads `delay` samples back, between two samples when the delay is not whole.
+fn Bore.tap(b: Bore, delay: f64) -> f64 {
+    let size = b.line.len()
+    let whole = delay.to_u64()
+    let part = delay - whole.to_f64()
+    let near = (b.at + size - whole) % size
+    let far = (near + size - 1) % size
+    b.line[near] * (1.0 - part) + b.line[far] * part
+}
+
+fn Bore.push(mut b: Bore, x: f64) {
+    b.line[b.at] = x
+    b.at = (b.at + 1) % b.line.len()
+}
+
+/// The reed opens less as the pressure across it grows.
+fn reed(difference: f64, stiffness: f64) -> f64 {
+    std.num.max(std.num.min(0.7 + stiffness * difference, 1.0), -1.0)
+}
+
+/// The mono line of the whole phrase. A note on an off-beat is tongued; the others are slurred
+/// into when they touch the one before.
+pub fn blow(line: Vec<Blown>, total: f64, tone: Tone) -> Vec<f32> {
+    let rate = SAMPLE_RATE.to_f64()
+    let frames = (total * rate).to_u64()
+    let out: Vec<f32> = []
+    let mouth = Bore { line: std.Vec.filled<f64>(4096, 0.0) }
+    let bell = Bore { line: std.Vec.filled<f64>(4096, 0.0) }
+    let note = 0u64
+    let hz = 440.0
+    let breath = 0.0
+    let reflected = 0.0
+    let smooth = 0.0
+    let noise = 7u64
+    for i in 0..frames {
+        let t = i.to_f64() / rate
+        while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
+        let playing = line.len() > 0 && t >= line[note].start && t < line[note].start + line[note].seconds
+        let age = if playing { t - line[note].start } else { 0.0 }
+        let wanted = 0.0
+        if playing {
+            let slurred = note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.01
+            let tongued = !slurred || (note % 2 == 0)
+            let touch = if tongued { std.num.min(age / 0.025, 1.0) } else { 1.0 }
+            let fall = std.num.min((line[note].start + line[note].seconds - t) / 0.03, 1.0)
+            let phrase_end = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.01
+            wanted = (0.66 + 0.1 * tone.breath) * (0.55 + 0.45 * touch) * (if phrase_end { fall } else { 1.0 })
+            // A scoop: the note is reached from a little below after a silence.
+            let scoop = if slurred { 0.0 } else { std.num.max(1.0 - age / 0.07, 0.0) * 0.5 }
+            let target = midi_hz(line[note].midi) * std.f64.pow(2.0, (0.0 - scoop) / 12.0)
+            hz += (target - hz) * 0.006
+        }
+        breath += (wanted - breath) * (if wanted > breath { 0.006 } else { 0.0015 })
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let hiss = noise.to_f64() / 1073741824.0 - 1.0
+        let late = std.num.min(std.num.max((age - 0.16) / 0.3, 0.0), 1.0)
+        let wobble = std.f64.sin(6.283185307179586 * 5.1 * t) * late * tone.vibrato
+        let rasp = std.f64.sin(6.283185307179586 * 31.0 * t + 2.0 * hiss * tone.growl)
+        let pressure = breath * (1.0 + 0.012 * hiss * (1.0 + 6.0 * tone.breath) + 0.06 * wobble + 0.22 * tone.growl * rasp)
+        // The loop is longer than its delay lines: about half a sample, measured. The lip bends the pitch.
+        let delay = rate / (hz * (1.0 + 0.006 * wobble)) - 0.55
+        let from_bell = mouth.tap(delay * 0.73)
+        let returned = -0.95 * (0.5 * from_bell + 0.5 * reflected)
+        reflected = from_bell
+        let at_reed = returned - bell.tap(delay * 0.27)
+        let difference = pressure - at_reed
+        bell.push(returned)
+        mouth.push(pressure - difference * reed(difference, 0.3 + 0.08 * tone.bright) - returned)
+        smooth += (at_reed - smooth) * (0.12 + 0.85 * tone.bright)
+        out.push(smooth.to_f32())
+    }
+    out
+}
+
+/// A two-pole resonance: what a body of metal favours.
+struct Formant { a: f64, b: f64, gain: f64, one: f64 = 0.0, two: f64 = 0.0 }
+
+fn formant(hz: f64, width: f64) -> Formant {
+    let r = std.f64.pow(2.718281828459045, 0.0 - 3.141592653589793 * width / SAMPLE_RATE.to_f64())
+    Formant { a: 2.0 * r * std.f64.cos(6.283185307179586 * hz / SAMPLE_RATE.to_f64()), b: 0.0 - r * r, gain: 1.0 - r }
+}
+
+fn Formant.step(mut f: Formant, x: f64) -> f64 {
+    let y = f.gain * x + f.a * f.one + f.b * f.two
+    f.two = f.one
+    f.one = y
+    y
+}
+
+/// The cone and the bell. A clarinet's bore favours odd harmonics; a saxophone's cone has
+/// them all, so the line is bent off centre to bring the even ones back, then coloured.
+pub fn body(mut line: Vec<f32>, bright: f64) {
+    let low = formant(720.0, 260.0)
+    let high = formant(1650.0, 420.0)
+    let bend = 0.9 + 1.4 * bright
+    let rest = 0.0
+    for i in 0..line.len() {
+        let x = line[i].to_f64()
+        let bent = x + bend * x * x
+        // The bending adds a standing offset: take it away again.
+        rest += (bent - rest) * 0.002
+        let y = bent - rest
+        line[i] = (y + 1.6 * low.step(y) + (0.8 + 1.6 * bright) * high.step(y)).to_f32()
+    }
+}
+
+/// A small room: four feedback delays, returned a little darker than they left.
+pub fn room(dry: Vec<f32>, amount: f64) -> Vec<f32> {
+    let delays: [u64; 4] = [1687, 1931, 2311, 2753]
+    let lines: Vec<Vec<f32>> = []
+    for d in 0..4 { lines.push(std.Vec.filled<f32>(delays[d], 0.0f32)) }
+    let wet: Vec<f32> = []
+    let dark = 0.0f32
+    for i in 0..dry.len() {
+        let sum = 0.0f32
+        for d in 0..4 { sum += lines[d][i % delays[d]] }
+        dark += (sum * 0.25f32 - dark) * 0.35f32
+        for d in 0..4 { lines[d][i % delays[d]] = dry[i] + dark * 0.78f32 }
+        wet.push(dry[i] + dark * (amount * 0.9).to_f32())
+    }
+    wet
+}

@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radio MuseCode</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%23dc1f3a'/></svg>">
+<style>
+  :root { color-scheme: dark; --ink: #f2ede6; --bg: #141113; --cell: #2a2427; --red: #dc1f3a; }
+  body { margin: 0; padding: 32px 24px; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 980px; margin: auto; }
+  h1 { margin: 0 0 4px; }
+  .bar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 20px 0; }
+  button { background: var(--cell); color: var(--ink); border: 0; border-radius: 8px; padding: 12px 24px; font-size: 17px; cursor: pointer; }
+  #play { background: var(--red); color: white; font-size: 20px; padding: 16px 40px; }
+  button:disabled { opacity: .4; cursor: default; }
+  /* One height whatever is engraved: the page below never moves, the score scrolls inside. */
+  #sheet { background: #f7f3ec; border-radius: 10px; padding: 18px; height: clamp(320px, 62vh, 640px); box-sizing: border-box; overflow-y: auto; position: relative;
+           color: #141113; display: flex; scrollbar-color: #a89f94 transparent; }
+  #sheet > * { margin: auto 0; } #sheet p { width: 100%; text-align: center; }
+  #sheet svg { width: 100%; height: auto; display: block; color: #141113; }
+  #sheet a.now, #sheet a.now * { fill: var(--red); color: var(--red); }
+  details { margin-top: 20px; }
+  pre { background: #1d191b; border: 1px solid var(--cell); padding: 18px 20px; border-radius: 10px; margin-top: 16px;
+        font: 15px/1.9 ui-monospace, "JetBrains Mono", monospace; white-space: pre-wrap; color: #8d8589; }
+  .word { color: #c792ea; } .key { color: #82aaff; } .number { color: #f78c6c; }
+  .note { border-radius: 4px; padding: 1px 2px; transition: background .12s; }
+  .pitch { color: var(--ink); font-weight: 600; } .rest .pitch { color: #8d8589; } .length { color: #c3e88d; }
+  .note.done { background: #2f2629; }
+  .note.now { background: var(--red); }
+  .note.now span { color: white; }
+  .bass .pitch { color: #89ddff; }
+  .chord1 .pitch, .chord2 .pitch, .chord3 .pitch { color: #ffcb6b; }
+  .violin .pitch { color: #f78c6c; } .piano .pitch { color: #c3e88d; } .guitar .pitch { color: #82aaff; }
+  .percussion .pitch { color: #ff9cac; } .label { color: #6b6367; font-style: italic; }
+  #roll { display: block; width: 100%; margin-bottom: 14px; border-radius: 10px; overflow: hidden; }
+  #roll text { cursor: pointer; }
+  #roll g { transition: opacity .15s; } #roll g.aside { opacity: .28; }
+  #roll .hit { opacity: .55; } #roll .hit.now { opacity: 1; stroke: #fff; stroke-width: 1.5; }
+  #seats { margin: 0 0 12px; gap: 8px; }
+  #seats button { padding: 6px 14px; font-size: 15px; border-bottom: 3px solid var(--seat); }
+  #seats button.on { background: #4a3f44; }
+  textarea { width: 100%; box-sizing: border-box; background: #1d191b; color: var(--ink); border: 1px solid var(--cell); border-radius: 10px;
+             padding: 14px; font: 16px/1.7 ui-monospace, "JetBrains Mono", monospace; }
+  input[type=number] { width: 80px; background: var(--cell); color: var(--ink); border: 0; border-radius: 6px; padding: 6px; }
+  .way { color: #ffcb6b; }
+  #sounds button { padding: 8px 16px; font-size: 15px; }
+  #sounds { gap: 8px; }
+  #styles button.on, #moods button.on, #sounds button.on { outline: 2px solid var(--red); }
+</style>
+<main>
+  <h1>Radio MuseCode</h1>
+  <p>Des phrases originales qui s'inventent au fur et à mesure, jouées par le moteur écrit en Blood.</p>
+  <div class="bar" id="styles">
+    <button data-style="jazz" class="on">Jazz</button>
+    <button data-style="tango">Nuevo tango</button>
+    <button data-style="labo">Laboratoire du sax</button>
+  </div>
+  <section id="lab" hidden>
+    <div class="bar" id="moods"></div>
+    <textarea id="phrase" rows="6" spellcheck="false" aria-label="Ta phrase MuseCode"></textarea>
+    <p>Autour des notes : level(60) { … } pour la nuance, de 0 à 120. Après une note : !scoop !fall !doit !bend !gliss !growl !flutter !subtone !sfp !swell !ghost !vib !straight !slap !split !slur.
+      Ctrl+Entrée pour l'entendre tout de suite.</p>
+    <label>Noires à la minute <input id="bpm" type="number" min="40" max="220" value="88"></label>
+    <button id="now">Jouer ma phrase</button>
+    <p>La phrase se répète tant que tu la travailles ; « Phrase suivante » passe à l'humeur d'après. Ce que tu écris reste dans tes brouillons.</p>
+  </section>
+  <div class="bar">
+    <label>Fantaisie du musicien <input id="fancy" type="range" min="0" max="100" step="5" value="50"> <output id="fancyv">50</output></label>
+    <label>Prise <input id="take" type="number" min="0" max="255" value="0"></label>
+  </div>
+  <div class="bar" id="sounds" role="group" aria-label="Son du saxophone">
+    <span>Son :</span>
+    <button data-sound="recorded" disabled>enregistré</button>
+    <button data-sound="synthetic">synthétique</button>
+    <span id="bank" role="status">Les enregistrements arrivent…</span>
+  </div>
+  <div class="bar">
+    <button id="play">Écouter</button>
+    <button id="skip" disabled>Phrase suivante</button>
+    <strong id="status"></strong>
+  </div>
+  <div id="seats" class="bar"></div>
+  <svg id="roll" viewBox="0 0 1000 270" role="img" aria-label="Carte de la musique, une bande par instrument"></svg>
+  <div id="sheet" role="region" tabindex="0" aria-label="Partition"></div>
+  <pre id="text" aria-label="Le texte MuseCode de la phrase"></pre>
+  <details>
+    <summary>Calage de l'image</summary>
+    <p>L'image suit d'elle-même l'horloge de la sortie audio. <span id="device"></span></p>
+    <label>Retouche, si un casque ment sur son délai <input id="lag" type="range" min="-500" max="800" step="10" value="0"> <output id="lagv">0</output> ms</label>
+  </details>
+</main>
+<script>
+__CLOCK__
+__MOODS__
+// breath, growl, vibrato, brightness, swing, room, voice. Breath and growl stay at zero:
+// they are what crackled. Tango is straight, with more vibrato, and brings the bandoneón.
+const SOUNDS = { jazz: [0, 0, 40, 45, 45, 35, 0], tango: [0, 0, 65, 55, 0, 40, 2], labo: [0, 0, 45, 50, 0, 35, 0] }
+let style = "jazz"
+const $ = (id) => document.getElementById(id)
+let audio, current, next, preparing, generation = 0, aired = 0, chapter = 0, song = 0
+
+/** Hands the recorded notes to the worker; without them the synthetic saxophone plays. */
+async function loadBank() {
+  try {
+    const answer = await fetch("/bank")
+    if (!answer.ok) throw new Error(answer.status === 404 ? "les enregistrements ne sont pas sur cette machine" : `le serveur répond ${answer.status}`)
+    const bank = new Uint8Array(await answer.arrayBuffer())
+    worker.postMessage({ bank }, [bank.buffer])
+    document.querySelector('#sounds [data-sound="recorded"]').disabled = false
+    $("bank").textContent = ""
+    if (sound !== wished) await voice(wished, false)
+  } catch (error) { $("bank").textContent = `Son synthétique seulement : ${error.message}.` }
+}
+
+// The engine runs in a worker, so the music and the page never wait for it.
+let worker, asked = 0, sound = "synthetic", wished = "recorded", bankReady
+const waiting = new Map()
+let queue = Promise.resolve()
+/** One phrase of so many seconds at a time; one that nobody waits for any more is not rendered at all (undefined). */
+function render(notation, seconds) {
+  const turn = generation
+  return (queue = queue.then(() => (turn === generation ? work(notation, seconds) : undefined)))
+}
+
+function work(notation, seconds) {
+  return new Promise((done) => {
+    waiting.set(++asked, done)
+    worker.postMessage({ id: asked, notation, seconds, recorded: sound === "recorded", sound: [...SOUNDS[style], +$("fancy").value, +$("take").value] })
+  })
+}
+
+async function renderer() {
+  let engine, bank, started
+  self.onmessage = async ({ data }) => {
+    if (data.wasm) return (started = WebAssembly.instantiate(data.wasm, {}).then(({ instance }) => { engine = instance.exports; engine.__wasm_call_ctors?.() }))
+    await started
+    if (data.bank) return keep(data.bank)
+    self.postMessage({ id: data.id, wav: synth(data.notation, data.seconds, data.sound, data.recorded) })
+  }
+  // The recordings stay in the engine's memory for as long as the page lives.
+  function keep(bytes) {
+    bank = { at: engine.blood_alloc(bytes.length, 16) >>> 0, length: bytes.length }
+    new Uint8Array(engine.memory.buffer).set(bytes, bank.at)
+  }
+  // Stereo, 16 bits at 48 kHz, with room for the last note to die away.
+  function synth(notation, seconds, SOUND, recorded) {
+  const input = new TextEncoder().encode(notation + "\n"), size = Math.ceil((seconds + 5) * 192_000)
+  const [from, at, to] = [input.length, SOUND.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  new Uint8Array(engine.memory.buffer).set(SOUND, at)
+  const length = (recorded && bank
+    ? engine.muse_play(from, input.length, at, SOUND.length, bank.at, bank.length, to, size)
+    : engine.muse_blow(from, input.length, at, SOUND.length, to, size)) >>> 0
+  const wav = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(at, SOUND.length); engine.blood_free(to, size)
+  return wav
+  }
+}
+
+async function prepare() {
+  const turn = (preparing = generation), seed = Math.floor(Math.random() * 2 ** 32)
+  // A song lasts eight chapters around one theme.
+  if (chapter % 8 === 0) song = seed
+  const at_ = { chapter: chapter % 8, song }
+  const written = $("phrase").value, lab = style === "labo", mood = lab ? moodOf(written) ?? "ta phrase" : undefined
+  try {
+    const answer = await fetch(lab ? "/mine" : "/piece", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(lab ? { phrase: written, bpm: +$("bpm").value, view: null } : { seed, style, view: null, ...at_ }) })
+    if (!answer.ok) throw new Error(answer.status === 400 ? "je ne comprends pas cette phrase" : `le serveur répond ${answer.status}`)
+    const { notation, parts, bpm, bars, events, name } = await answer.json()
+    await bankReady
+    const voiced = sound, wav = await render(notation, (bars * 4 * 60) / bpm)
+    if (!wav) return
+    const buffer = await audio.decodeAudioData(wav.buffer)
+    if (turn !== generation) return
+    const at = Math.max(current ? current.at + current.seconds : 0, audio.currentTime + 0.3)
+    const node = audio.createBufferSource()
+    node.buffer = buffer; node.connect(audio.destination); node.start(at)
+    chapter++
+    next = { node, at, ...at_, voice: voiced, notation, name: mood ?? name, seed, style, phrase: written, events, parts, bpm, bars, scores: {}, seconds: (bars * 4 * 60) / bpm }
+    engraveAll(next)
+  } catch (error) {
+    if (turn !== generation) return
+    $("status").textContent = `La radio s'est tue : ${error.message}`
+    await new Promise((done) => setTimeout(done, 3000))
+  } finally { if (preparing === turn) preparing = undefined }
+}
+
+const span = (kind, text) => `<span class="${kind}">${text}</span>`
+
+// Notes carry their time; the rest of the text is coloured by what each word is.
+function colored(part) {
+  if (part.label) return span("label", `# ${part.label}\n`)
+  if (part.voice) {
+    const [pitch, rest] = part.text.split(":")
+    const [length, ...ways] = rest.split("!")
+    const kind = `note ${part.voice}${pitch === "r" ? " rest" : ""}`
+    return `<span class="${kind}" data-at="${part.at}" data-length="${part.length}">${span("pitch", pitch)}:${span("length", length)}${ways.map((way) => span("way", `!${way}`)).join("")}</span>`
+  }
+  return part.text.replace(/(tempo|time|key|transpose_diatonic|transpose|level)|(F minor)|(-?\d+)/g,
+    (found, word, key) => span(word ? "word" : key ? "key" : "number", found))
+}
+
+const VOICES = { recorded: "saxophone enregistré", synthetic: "saxophone synthétique" }
+const announce = (phrase) => ($("status").textContent = `Phrase ${aired}, ${phrase.name ? `${phrase.name}, ` : ""}${phrase.bpm} à la noire, ${VOICES[phrase.voice]}`)
+
+function show(phrase) {
+  seats(phrase); roll(phrase); display(phrase)
+  $("text").innerHTML = phrase.parts.map(colored).join("")
+  collect()
+  aired++
+  announce(phrase)
+  $("skip").disabled = false
+}
+
+// The instruments, in the order of the score, with the colour they have everywhere.
+const PLAYERS = [[1, "Saxophone", "#f2ede6"], [2, "Violon", "#f78c6c"], [4, "Guitare", "#82aaff"], [3, "Piano", "#c3e88d"],
+  [5, "Bandonéon", "#ffcb6b"], [0, "Contrebasse", "#89ddff"], [8, "Percussion", "#ff9cac"]]
+let view = 255
+
+const plays = (phrase, seat) => seat === 255 || phrase.events.some((e) => e[3] === seat)
+
+// Every chair is always there; one that is silent in this phrase cannot be chosen.
+function seats(phrase) {
+  $("seats").innerHTML = [[255, "Tout le monde", "#dc1f3a"], ...PLAYERS]
+    .map(([seat, name, colour]) => `<button data-seat="${seat}" style="--seat:${colour}"${phrase && plays(phrase, seat) ? "" : " disabled"}>${name}</button>`).join("")
+  document.querySelectorAll("#seats button").forEach((b) => (b.onclick = () => watch(+b.dataset.seat)))
+  light()
+}
+
+/** Marks the chosen chair on the tabs and on the map, whose size never changes. */
+function light() {
+  document.querySelectorAll("#seats button").forEach((b) => {
+    b.classList.toggle("on", +b.dataset.seat === view)
+    b.setAttribute("aria-pressed", +b.dataset.seat === view)
+  })
+  document.querySelectorAll("#roll g").forEach((g) => g.classList.toggle("aside", view !== 255 && +g.dataset.seat !== view))
+}
+
+// One lane a player, pitch upwards inside it, time to the right: the whole phrase at a glance.
+// The lanes share one height, so the page holds still from phrase to phrase.
+const MAP = 270
+function roll(phrase) {
+  const here = PLAYERS.filter(([seat]) => plays(phrase, seat))
+  const total = phrase.bars * 8, width = 1000, left = 92, height = MAP / here.length
+  const x = (step) => left + (step / total) * (width - left)
+  let drawn = ""
+  here.forEach(([seat, name, colour], lane) => {
+    const top = lane * height
+    const notes = phrase.events.filter((e) => e[3] === seat), pitches = notes.map((e) => e[2])
+    const low = Math.min(...pitches), span = Math.max(6, Math.max(...pitches) - low)
+    drawn += `<g data-seat="${seat}"><rect x="0" y="${top}" width="${width}" height="${height - 2}" fill="#1d191b"/>`
+    drawn += `<text x="8" y="${top + height / 2 + 4}" fill="${colour}" font-size="13">${name}</text>`
+    for (const [from, length, midi] of notes) {
+      const y = top + 3 + (1 - (midi - low) / span) * (height - 14)
+      drawn += `<rect class="hit" data-at="${from}" data-length="${length}" x="${x(from) + 1}" y="${y}" width="${Math.max(3, x(from + length) - x(from) - 3)}" height="6" rx="2" fill="${colour}"/>`
+    }
+    drawn += "</g>"
+  })
+  for (let bar = 0; bar <= phrase.bars; bar++) drawn += `<line x1="${x(bar * 8)}" x2="${x(bar * 8)}" y1="0" y2="${MAP}" stroke="#3a3236"/>`
+  drawn += `<line id="head" x1="${left}" x2="${left}" y1="0" y2="${MAP}" stroke="#dc1f3a" stroke-width="2"/>`
+  $("roll").innerHTML = drawn
+  $("roll").querySelectorAll("g").forEach((g) => (g.querySelector("text").onclick = () => watch(view === +g.dataset.seat ? 255 : +g.dataset.seat)))
+  $("roll").xOf = x
+  light()
+}
+
+/** Asks for the score of every chair at once, the chosen one first, as soon as a phrase exists. */
+function engraveAll(phrase) {
+  // A lab phrase that repeats keeps the scores it already has.
+  if (current?.style === "labo" && phrase.style === "labo" && current.notation === phrase.notation) return (phrase.scores = current.scores)
+  const all = [255, ...PLAYERS.map(([seat]) => seat)].filter((seat) => plays(phrase, seat))
+  for (const seat of all.sort((a, b) => (b === view) - (a === view))) engrave(phrase, seat)
+}
+
+/** One score of a phrase, kept with it: { svg } once engraved, { error } if it could not be. */
+function engrave(phrase, seat) {
+  const score = (phrase.scores[seat] = {}), lab = phrase.style === "labo"
+  fetch(lab ? "/mine" : "/piece", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(lab ? { phrase: phrase.phrase, bpm: phrase.bpm, view: seat } : { seed: phrase.seed, style: phrase.style, view: seat, chapter: phrase.chapter, song: phrase.song }) })
+    .then((answer) => (answer.ok ? answer.json() : Promise.reject(new Error(`le serveur répond ${answer.status}`))))
+    .then(({ svg }) => (score.svg = svg), (error) => (score.error = error.message))
+    .then(() => { if (current?.scores[view] === score) display(current) })
+}
+
+/** Puts the score of the chosen chair on the stand, for the phrase being heard. */
+function display(phrase) {
+  const score = phrase.scores[view], name = PLAYERS.find(([seat]) => seat === view)?.[1]
+  $("sheet").innerHTML = score?.svg ?? `<p>${!plays(phrase, view) ? `${name} : silence dans cette phrase.`
+    : score?.error ? `La partition n'a pas pu être gravée : ${score.error}.` : "La partition se grave…"}</p>`
+  $("sheet").scrollTop = 0
+  collect()
+}
+
+function watch(seat) {
+  view = seat
+  light()
+  if (!current) return
+  if (current.scores[seat]?.error) engrave(current, seat)
+  display(current)
+}
+
+// Scheduling runs on a timer, so the music goes on in a hidden tab. Painting runs on the
+// screen's own frames, from the audio clock.
+const heardNow = () => heard(audio, performance.now()) - $("lag").value / 1000
+
+function conduct() {
+  if (!audio || !$("play").dataset.on) return
+  if (next && (!current || heardNow() >= next.at)) { current = next; next = undefined; show(current) }
+  // A phrase still being prepared for what was playing before does not hold up the new one.
+  if (!next && preparing !== generation) prepare()
+  const ms = Math.round((audio.outputLatency || audio.baseLatency || 0) * 1000)
+  $("device").textContent = ms ? `Délai annoncé par la sortie : ${ms} ms.` : ""
+}
+
+// What can light up, collected once per drawing, and which of it is lit.
+let marks
+const collect = () => (marks = { step: undefined, line: undefined, lines: lines(), all: [
+  ...[...document.querySelectorAll("#sheet a[data-step]")].map((e) => [e, +e.dataset.step, +e.dataset.length]),
+  ...[...document.querySelectorAll("#roll .hit, #text .note")].map((e) => [e, +e.dataset.at, +e.dataset.length]),
+] })
+
+/** The lines of music on the page: the step each starts on, and where it lies in the score. */
+function lines() {
+  const sheet = $("sheet"), origin = sheet.getBoundingClientRect().top - sheet.scrollTop, found = []
+  const steps = new Map()
+  for (const e of sheet.querySelectorAll("a[data-step]")) {
+    const box = e.getBoundingClientRect(), step = +e.dataset.step, known = steps.get(step) ?? { left: Infinity, top: Infinity, bottom: 0 }
+    steps.set(step, { left: Math.min(known.left, box.left), top: Math.min(known.top, box.top), bottom: Math.max(known.bottom, box.bottom) })
+  }
+  let previous = Infinity
+  // Reading on, the notes go right; when they come back to the left, a new line begins.
+  for (const [step, box] of [...steps].sort(([a], [b]) => a - b)) {
+    if (box.left < previous - 60) found.push({ step, top: Infinity, bottom: 0 })
+    const line = found.at(-1)
+    line.top = Math.min(line.top, box.top - origin); line.bottom = Math.max(line.bottom, box.bottom - origin)
+    previous = box.left
+  }
+  return found
+}
+
+/** Brings the line being played into view, once, when it begins: a reader may scroll away. */
+function follow(step) {
+  const line = marks.lines.findLast((l) => l.step <= step)
+  if (!line || line === marks.line) return
+  marks.line = line
+  const sheet = $("sheet"), room = sheet.clientHeight - (line.bottom - line.top)
+  sheet.scrollTo({ top: line.top - Math.max(40, room / 2), behavior: "smooth" })
+}
+
+function paint() {
+  if (!current || !marks) return
+  const seconds = heardNow() - current.at
+  const late = ((SOUNDS[current.style][4] / 100) * 30) / current.bpm / 3
+  const step = stepAt(seconds, current.bpm, late)
+  const x = $("roll").xOf?.(Math.max(0, Math.min(current.bars * 8, seconds / (30 / current.bpm))))
+  if (x) { $("head")?.setAttribute("x1", x); $("head")?.setAttribute("x2", x) }
+  if (step === marks.step) return
+  marks.step = step
+  follow(step)
+  for (const [element, from, length] of marks.all) {
+    element.classList.toggle("now", step >= from && step < from + length)
+    element.classList.toggle("done", step >= from + length)
+  }
+}
+
+function frame() {
+  if ($("play").dataset.on) paint()
+  requestAnimationFrame(frame)
+}
+
+function silence() {
+  generation++
+  chapter = 0
+  current?.node.stop(); next?.node.stop(); current = next = undefined; aired = 0
+  delete $("play").dataset.on
+  $("play").textContent = "Écouter"; $("skip").disabled = true; $("status").textContent = ""
+}
+
+async function listen() {
+  if ($("play").dataset.on) return silence()
+  audio ??= new AudioContext()
+  await audio.resume()
+  $("play").dataset.on = "1"; $("play").textContent = "Couper"; $("status").textContent = "Le sax chauffe…"
+}
+
+// The waiting phrase starts now instead of at the bar line.
+function skip() {
+  if (style === "labo") return nextMood()
+  if (!next) return
+  current?.node.stop()
+  next.node.stop()
+  const node = audio.createBufferSource()
+  node.buffer = next.node.buffer; node.connect(audio.destination)
+  const at = audio.currentTime + 0.1
+  node.start(at)
+  current = { ...next, node, at }; next = undefined
+  show(current)
+}
+
+// The other sound plays the same phrase again from its start, so the ear compares like with like.
+// Every visit starts on the recordings: the synthetic voice is there to compare.
+let swap = 0
+async function voice(name, remember = true) {
+  sound = name
+  if (remember) wished = name
+  document.querySelectorAll("#sounds button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.sound === name)
+    b.setAttribute("aria-pressed", b.dataset.sound === name)
+  })
+  if (!$("play").dataset.on) return
+  // What was being prepared has the old sound: it is thrown away.
+  const turn = ++generation, mine = ++swap, phrase = current
+  next?.node.stop()
+  if (next) { chapter = next.chapter; next = undefined }
+  if (!phrase) return
+  $("status").textContent = `${phrase.name ?? "La phrase"} reprend, ${VOICES[name]}…`
+  const wav = await render(phrase.notation, phrase.seconds)
+  if (!wav) return
+  const buffer = await audio.decodeAudioData(wav.buffer)
+  if (turn !== generation || mine !== swap || phrase !== current) return
+  phrase.node.stop()
+  next?.node.stop()
+  if (next) { chapter = next.chapter; next = undefined }
+  const node = audio.createBufferSource()
+  node.buffer = buffer; node.connect(audio.destination)
+  const at = audio.currentTime + 0.1
+  node.start(at)
+  Object.assign(phrase, { node, at, voice: name })
+  announce(phrase)
+}
+
+// The lab. A phrase he typed is kept as a draft before anything takes its place.
+const DRAFTS = "muse-radio-drafts", WRITING = "muse-radio-writing"
+let drafts = [], mooded = -1
+const moodOf = (text) => Object.keys(MOODS).find((name) => MOODS[name] === text)
+
+function keepDraft(text) {
+  if (!text.trim() || moodOf(text) || drafts.includes(text)) return
+  drafts.push(text)
+  try { localStorage.setItem(DRAFTS, JSON.stringify(drafts)) } catch {}
+}
+
+function fill(text) {
+  keepDraft($("phrase").value)
+  $("phrase").value = text
+  $("phrase").dispatchEvent(new Event("input"))
+  silence(); listen()
+  $("skip").disabled = false
+}
+
+function nextMood() {
+  const names = Object.keys(MOODS)
+  fill(MOODS[names[(mooded + 1) % names.length]])
+}
+
+function drawMoods() {
+  const text = $("phrase").value, names = Object.keys(MOODS)
+  if (moodOf(text)) mooded = names.indexOf(moodOf(text))
+  const button = (label, own) => {
+    const b = document.createElement("button")
+    b.textContent = label; b.title = own; b.classList.toggle("on", own === text)
+    b.onclick = () => fill(own)
+    return b
+  }
+  $("moods").replaceChildren(...names.map((name) => button(name, MOODS[name])), ...drafts.map((own, i) => button(`Mon brouillon ${i + 1}`, own)))
+}
+
+function choose(name) {
+  const playing = $("play").dataset.on
+  style = name
+  $("lab").hidden = name !== "labo"
+  document.querySelectorAll("#styles button").forEach((b) => b.classList.toggle("on", b.dataset.style === name))
+  if (playing) { silence(); listen() }
+}
+
+try { const lag = localStorage.getItem("muse-radio-offset"); if (lag) $("lag").value = lag } catch {}
+$("lagv").textContent = $("lag").value
+;(async () => {
+  const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
+  worker = new Worker(URL.createObjectURL(new Blob([`(${renderer})()`], { type: "text/javascript" })))
+  worker.onmessage = ({ data }) => { waiting.get(data.id)(data.wav); waiting.delete(data.id) }
+  worker.postMessage({ wasm: bytes })
+  document.querySelectorAll("#sounds button").forEach((b) => (b.onclick = () => voice(b.dataset.sound)))
+  voice("synthetic", false)
+  bankReady = loadBank()
+  $("play").onclick = listen
+  document.querySelectorAll("#styles button").forEach((b) => (b.onclick = () => choose(b.dataset.style)))
+  $("skip").onclick = skip
+  const keep = (id, key) => {
+    try { const saved = localStorage.getItem(key); if (saved) $(id).value = saved } catch {}
+    $(id).addEventListener("input", () => { try { localStorage.setItem(key, $(id).value) } catch {} })
+  }
+  $("phrase").value = MOODS["Il pleure"]
+  keep("bpm", "muse-radio-bpm"); keep("fancy", "muse-radio-fancy"); keep("take", "muse-radio-take")
+  $("fancyv").textContent = $("fancy").value
+  $("fancy").addEventListener("input", () => ($("fancyv").textContent = $("fancy").value))
+  const again = () => { silence(); listen() }
+  // A mood is remembered by its name, so it is always today's version; a phrase of his, whole.
+  try {
+    drafts = JSON.parse(localStorage.getItem(DRAFTS) ?? "[]")
+    const { mood, own } = JSON.parse(localStorage.getItem(WRITING) ?? "{}")
+    $("phrase").value = own ?? MOODS[mood] ?? $("phrase").value
+    // Where earlier versions of the page kept the phrase.
+    for (const key of ["muse-radio-phrase", "muse-radio-lab"]) {
+      keepDraft(localStorage.getItem(key) ?? "")
+      localStorage.removeItem(key)
+    }
+  } catch {}
+  $("phrase").addEventListener("input", () => {
+    const text = $("phrase").value, mood = moodOf(text)
+    try { localStorage.setItem(WRITING, JSON.stringify(mood ? { mood } : { own: text })) } catch {}
+    drawMoods()
+  })
+  drawMoods()
+  seats()
+  $("now").onclick = again
+  $("phrase").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); again() } }
+  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; try { localStorage.setItem("muse-radio-offset", $("lag").value) } catch {} }
+  setInterval(conduct, 80)
+  requestAnimationFrame(frame)
+})()
+</script>
+</html>

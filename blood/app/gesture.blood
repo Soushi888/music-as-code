@@ -1,0 +1,59 @@
+/// The ways of playing a note, written after its duration: `5:h!scoop!growl`. A set of
+/// them is one number, a bit for each, in the order of this list.
+namespace muse
+
+pub fn gestures() -> [str; 16] {
+    ["scoop", "fall", "doit", "bend", "gliss", "growl", "flutter", "subtone", "sfp", "swell", "ghost", "vib", "straight", "slap", "split", "slur"]
+}
+
+pub fn gesture_bit(at: u64) -> u64 {
+    let bit = 1u64
+    for _i in 0..at { bit *= 2u64 }
+    bit
+}
+
+pub fn has(how: u64, at: u64) -> bool {
+    (how / gesture_bit(at)) % 2u64 == 1u64
+}
+
+/// The bit of one gesture, or none when the word is not a gesture.
+pub fn gesture_named(word: str) -> Option<u64> {
+    let names = gestures()
+    for i in 0..16 {
+        if names[i] == word { return .Some(gesture_bit(i)) }
+    }
+    .None
+}
+
+/// How each gesture is written on a staff: what follows the note.
+pub fn engraved(how: u64) -> str {
+    let signs: [str; 16] = [
+        "^\"scoop\"", "\\bendAfter #-5", "\\bendAfter #5", "^\"bend\"", "\\glissando",
+        "^\"growl\"", "^\"flz.\"", "_\"subtone\"", "\\sfp", "\\espressivo",
+        "_\"ghost\"", "^\"molto vib.\"", "^\"senza vib.\"", "-.^\"slap\"", "^\"multiph.\"", "_\"legato\""
+    ]
+    let out = ""
+    for i in 0..16 {
+        // The space ends a number such as the depth of a fall before the next sign.
+        if has(how, i) {
+            out.push(signs[i].clone())
+            out.push(" ")
+        }
+    }
+    out
+}
+
+/// The dynamic mark for a level in percent, where 100 is a full forte.
+pub fn dynamic_mark(level: u64) -> str {
+    if level <= 45u64 { "\\pp " } else if level <= 60u64 { "\\p " } else if level <= 75u64 { "\\mp " } else if level <= 90u64 { "\\mf " } else if level <= 108u64 { "\\f " } else { "\\ff " }
+}
+
+/// The loudest level written for one part: what keeps a soft passage soft once the voice
+/// is placed in the room.
+pub fn loudest(events: Vec<Event>, first: u64, last: u64) -> f32 {
+    let top = 0u64
+    for e in events {
+        if e.part >= first && e.part <= last { top = std.num.max(top, e.level) }
+    }
+    (top.to_f64() / 100.0).to_f32()
+}

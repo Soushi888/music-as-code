@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MuseCode en Blood : la boucle de sax</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%23dc1f3a'/></svg>">
+<style>
+  :root { color-scheme: dark; --ink: #f2ede6; --bg: #141113; --cell: #2a2427; --red: #dc1f3a; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 900px; margin: auto; }
+  #grid { display: grid; grid-template-columns: 6.5rem repeat(16, 1fr); gap: 3px; margin: 16px 0; }
+  #grid b { font-weight: 500; font-size: 13px; align-self: center; }
+  .cell { height: 30px; border: 0; border-radius: 4px; background: var(--cell); cursor: pointer; padding: 0; }
+  .cell.beat { background: #373034; }
+  .cell.on { background: var(--red); }
+  .cell.now { outline: 2px solid var(--ink); }
+  button.go { background: var(--red); color: white; border: 0; border-radius: 6px; padding: 10px 22px; font-size: 16px; cursor: pointer; }
+  .bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  #sheet { background: #f7f3ec; border-radius: 8px; margin-top: 16px; padding: 14px; min-height: 90px; }
+  #sheet svg { width: 100%; height: auto; display: block; color: #141113; }
+  #sheet a.now, #sheet a.now * { fill: var(--red); color: var(--red); }
+  button.go.alt { background: #373034; }
+  #dials label { display: flex; flex-direction: column; font-size: 13px; }
+  #presets button { background: var(--cell); color: var(--ink); border: 0; border-radius: 6px; padding: 6px 12px; margin-right: 6px; cursor: pointer; }
+  #presets button.on { background: var(--red); }
+  select { background: var(--cell); color: var(--ink); border: 0; border-radius: 6px; padding: 6px; }
+  pre { background: var(--cell); padding: 12px; border-radius: 6px; white-space: pre-wrap; font-size: 13px; }
+</style>
+<main>
+  <h1>La boucle de sax</h1>
+  <p>Clique des notes. La grille devient du MuseCode, et le moteur écrit en Blood le lit et le joue. Fa mineur ; les noms entre parenthèses sont pour ton alto.</p>
+  <div class="bar">
+    <button class="go" id="play">Jouer</button>
+    <button class="go alt" id="new">Nouvelle phrase</button>
+    <button class="go alt" id="radio">Radio</button>
+    <strong id="onair"></strong>
+    <label><input id="count" type="checkbox" checked> Décompte</label>
+    <label>Tempo <input id="bpm" type="range" min="60" max="160" value="96"> <output id="bpmv">96</output></label>
+    <label><input id="echo" type="checkbox"> À toi : deux mesures de basse seule</label>
+  </div>
+  <div class="bar"><label>Recaler l'image sur le son <input id="lag" type="range" min="0" max="1000" step="20" value="600"> <output id="lagv">600</output> ms</label><strong id="counting"></strong></div>
+  <div class="bar" id="sound">
+    <label>Son <select id="voice"><option value="sax">Sax</option><option value="add">Premier essai</option><option value="reed">Anche simulée (expérimentale)</option></select></label>
+    <span id="presets"></span>
+  </div>
+  <div class="bar" id="dials"></div>
+  <div id="sheet" aria-label="Partition pour sax alto"></div>
+  <div id="grid"></div>
+  <p id="status"></p>
+  <pre id="text"></pre>
+</main>
+<script>
+__SCORE__
+const ALTO = ["ré aigu", "do", "la", "sol♯", "sol", "fa", "mi", "ré"]
+const grid = [7, null, 5, 4, 3, null, 3, null, 5, 4, 3, 1, 0, null, null, null]
+const $ = (id) => document.getElementById(id)
+// A sandboxed page has no storage: the grid then lasts as long as the tab.
+const store = {
+  save: (state) => { try { localStorage.setItem("muse-sax", JSON.stringify(state)) } catch {} },
+  load: () => { try { return JSON.parse(localStorage.getItem("muse-sax")) } catch { return null } },
+}
+const enc = new TextEncoder(), dec = new TextDecoder()
+let engine, audio, source, startedAt = 0, loopLength = 0, pending, engraving
+let playing = 0
+
+async function fetchScore(notes, signal) {
+  const answer = await fetch("/score", { method: "POST", headers: { "content-type": "application/json" }, signal,
+    body: JSON.stringify({ grid: notes, bpm: +$("bpm").value, echo: $("echo").checked }) })
+  if (!answer.ok) throw new Error(answer.status)
+  return answer.text()
+}
+
+async function engrave() {
+  engraving?.abort()
+  engraving = new AbortController()
+  try {
+    $("sheet").innerHTML = await fetchScore(grid, engraving.signal)
+  } catch (error) {
+    if (error.name !== "AbortError") $("sheet").textContent = "La partition a besoin du serveur : bun serve.ts, puis http://127.0.0.1:4407/"
+  }
+}
+
+// A headset that sleeps on silence eats the first sound: a faint hiss wakes it first.
+const WAKE = 0.6
+function hum() {
+  const noise = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate)
+  noise.getChannelData(0).forEach((_, i, data) => { data[i] = (Math.random() - 0.5) * 0.0006 })
+  const floor = audio.createBufferSource()
+  floor.buffer = noise; floor.loop = true; floor.connect(audio.destination); floor.start()
+}
+
+// What the screen shows must wait for the sound to reach the ears. 600 ms was measured on
+// Soushi's Bluetooth headset (screen recording, 2026-12-31); the dial has the last word.
+const lag = () => +$("lag").value / 1000
+
+// Four clicks before the first note, so a sight reader can breathe in.
+function countIn(beat) {
+  for (let i = 0; i < 4; i++) {
+    const tone = audio.createOscillator(), level = audio.createGain(), at = audio.currentTime + WAKE + i * beat
+    tone.frequency.value = i ? 900 : 1300
+    level.gain.setValueAtTime(0.25, at); level.gain.exponentialRampToValueAtTime(0.001, at + 0.06)
+    tone.connect(level).connect(audio.destination); tone.start(at); tone.stop(at + 0.07)
+  }
+  return WAKE + 4 * beat
+}
+
+
+// A question in the first bar; the answer is the same shape a step or two away, or a new one.
+function invent() {
+  const walk = (from) => Array.from({ length: 8 }, (_, i) => {
+    from = Math.max(0, Math.min(7, from + [-2, -1, -1, 1, 1, 2][Math.floor(Math.random() * 6)]))
+    return i % 2 && Math.random() < 0.3 ? null : from
+  })
+  const question = walk(3 + Math.floor(Math.random() * 4))
+  const shift = [-2, -1, 1, 2][Math.floor(Math.random() * 4)]
+  const answer = Math.random() < 0.6
+    ? question.map((n) => (n === null ? null : Math.max(0, Math.min(7, n + shift))))
+    : walk(question.find((n) => n !== null) ?? 7)
+  return [...question, ...answer.slice(0, 6), null, null]
+}
+
+function phrase() {
+  grid.splice(0, 16, ...invent())
+  cells(); changed()
+}
+
+function call(name, piece, size) {
+  const input = enc.encode(piece + "\n")
+  const from = engine.blood_alloc(input.length, 16) >>> 0, to = engine.blood_alloc(size, 16) >>> 0
+  if (!from || !to) return new Uint8Array()
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  const length = engine[name](from, input.length, to, size) >>> 0
+  const result = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(to, size)
+  return result
+}
+
+// The six dials of the reed, in the order `Tone.from_dials` reads them.
+const DIALS = ["Souffle", "Grain", "Vibrato", "Éclat", "Swing", "Salle"]
+const PRESETS = { "Velours": [35, 0, 50, 25, 30, 45], "Club": [30, 0, 40, 50, 40, 30], "Saigne": [50, 60, 35, 70, 30, 25], "Sec": [15, 0, 0, 45, 0, 0] }
+const dials = () => DIALS.map((_, i) => +$(`dial${i}`).value)
+const markPreset = () => document.querySelectorAll("#presets button").forEach((b) => b.classList.toggle("on", String(PRESETS[b.textContent]) === String(dials())))
+const remember = () => store.save({ grid, bpm: $("bpm").value, echo: $("echo").checked, lag: $("lag").value, voice: $("voice").value, dials: dials() })
+
+function turn(values) {
+  values.forEach((v, i) => { $(`dial${i}`).value = v })
+  markPreset(); changed()
+}
+
+function instrument(saved) {
+  DIALS.forEach((name, i) => {
+    const label = document.createElement("label")
+    label.innerHTML = `${name}<input id="dial${i}" type="range" min="0" max="100" value="${(saved?.dials ?? PRESETS.Club)[i]}">`
+    $("dials").append(label)
+    label.querySelector("input").onchange = () => { markPreset(); changed() }
+  })
+  for (const [name, values] of Object.entries(PRESETS)) {
+    $("presets").append(Object.assign(document.createElement("button"), { textContent: name, onclick: () => turn(values) }))
+  }
+  if (saved?.voice && saved.voice !== "reed") $("voice").value = saved.voice
+  $("voice").onchange = changed
+  markPreset()
+}
+
+// The reed takes the dials as a second input; the old voice takes the notation alone.
+function sound(notes = grid) {
+  if ($("voice").value === "add") return call("muse_render", text(notes), 16_000_000)
+  const input = enc.encode(text(notes) + "\n"), knobs = Uint8Array.from([...dials(), $("voice").value === "reed" ? 1 : 0]), size = 16_000_000
+  const [from, at, to] = [input.length, knobs.length, size].map((n) => engine.blood_alloc(n, 16) >>> 0)
+  new Uint8Array(engine.memory.buffer).set(input, from)
+  new Uint8Array(engine.memory.buffer).set(knobs, at)
+  const length = engine.muse_blow(from, input.length, at, knobs.length, to, size) >>> 0
+  const result = new Uint8Array(engine.memory.buffer).slice(to, to + length)
+  engine.blood_free(from, input.length); engine.blood_free(at, knobs.length); engine.blood_free(to, size)
+  return result
+}
+
+function cells() {
+  document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("on", grid[+c.dataset.step] === +c.dataset.row))
+}
+
+function draw() {
+  ROWS.forEach((row, r) => {
+    $("grid").append(Object.assign(document.createElement("b"), { textContent: `${row.label} (${ALTO[r]})` }))
+    for (let s = 0; s < STEPS; s++) {
+      const cell = document.createElement("button")
+      cell.className = "cell" + (s % 4 < 2 ? " beat" : "")
+      cell.dataset.step = s; cell.dataset.row = r
+      cell.title = `${row.label}, croche ${s + 1}`
+      cell.onclick = () => { grid[s] = grid[s] === r ? null : r; cells(); changed() }
+      $("grid").append(cell)
+    }
+  })
+  cells()
+}
+
+const text = (notes = grid) => score(notes, +$("bpm").value, $("echo").checked)
+
+// The loop is one pass of the render; what rings past its end is folded back onto its start.
+async function looped(notes) {
+  const wav = sound(notes)
+  if (!wav.length) throw new Error("Le moteur n'a rien rendu.")
+  const rendered = await audio.decodeAudioData(wav.buffer)
+  const seconds = (($("echo").checked ? 16 : 8) * 60) / +$("bpm").value
+  const frames = Math.round(seconds * rendered.sampleRate)
+  const loop = audio.createBuffer(rendered.numberOfChannels, frames, rendered.sampleRate)
+  for (let c = 0; c < rendered.numberOfChannels; c++) {
+    const from = rendered.getChannelData(c), to = loop.getChannelData(c)
+    for (let i = 0; i < from.length; i++) to[i % frames] += from[i]
+  }
+  return loop
+}
+
+function playingAt(buffer, at) {
+  const node = audio.createBufferSource()
+  node.buffer = buffer; node.loop = true; node.connect(audio.destination); node.start(at)
+  return node
+}
+
+async function start(fresh) {
+  const turn = ++playing
+  const first = !audio
+  audio ??= new AudioContext()
+  await audio.resume()
+  if (first) hum()
+  const loop = await looped(grid)
+  if (turn !== playing) return
+  source?.stop(); upcoming?.node.stop(); upcoming = undefined
+  const wait = fresh && $("count").checked ? countIn(60 / +$("bpm").value) : 0
+  loopLength = loop.duration
+  startedAt = audio.currentTime + wait
+  source = playingAt(loop, startedAt)
+  $("play").textContent = "Arrêter"
+  $("status").textContent = `Boucle de ${loopLength.toFixed(1)} s.`
+}
+
+// Radio: each phrase is heard twice. The next one is rendered and engraved during the
+// second pass, then takes over on the bar line.
+let radio = false, upcoming, preparing = false, aired = 0
+
+async function prepare() {
+  preparing = true
+  const turn = playing, notes = invent()
+  try {
+    const buffer = await looped(notes)
+    const sheet = await fetchScore(notes).catch(() => undefined)
+    if (turn !== playing || !radio) return
+    let at = startedAt + 2 * loopLength
+    while (at < audio.currentTime + 0.05) at += loopLength
+    source.stop(at)
+    upcoming = { notes, sheet, at, node: playingAt(buffer, at), seconds: buffer.duration }
+  } finally { preparing = false }
+}
+
+function tune() {
+  if (!radio || !source) return
+  if (upcoming && audio.currentTime - lag() >= upcoming.at) {
+    grid.splice(0, 16, ...upcoming.notes)
+    source = upcoming.node; startedAt = upcoming.at; loopLength = upcoming.seconds
+    if (upcoming.sheet) $("sheet").innerHTML = upcoming.sheet
+    upcoming = undefined
+    cells(); $("text").textContent = text(); remember()
+    $("onair").textContent = `À l'antenne : phrase ${++aired}`
+  }
+  if (!upcoming && !preparing && audio.currentTime > startedAt + loopLength) prepare()
+}
+
+function toggleRadio() {
+  if (radio) return stop()
+  stop()
+  radio = true; aired = 1
+  $("radio").textContent = "Couper la radio"
+  $("onair").textContent = "À l'antenne : phrase 1"
+  start(true)
+}
+
+function stop() { playing++; radio = false; upcoming?.node.stop(); upcoming = undefined; $("radio").textContent = "Radio"; $("onair").textContent = ""; source?.stop(); source = undefined; $("play").textContent = "Jouer"; $("status").textContent = "" }
+
+function changed() {
+  $("bpmv").textContent = $("bpm").value
+  $("text").textContent = text()
+  remember()
+  clearTimeout(pending)
+  pending = setTimeout(() => { engrave(); if (source) start(false) }, 250)
+}
+
+function follow() {
+  const heard = source ? audio.currentTime - lag() - startedAt : -1
+  const step = heard >= 0 ? Math.floor((heard % loopLength) / (30 / +$("bpm").value)) : -1
+  document.querySelectorAll(".cell").forEach((c) => c.classList.toggle("now", +c.dataset.step === step))
+  document.querySelectorAll("#sheet a[data-step]").forEach((a) => a.classList.toggle("now", +a.dataset.step === step))
+  const beats = source ? Math.floor((heard + 4 * (60 / +$("bpm").value)) / (60 / +$("bpm").value)) : -1
+  $("counting").textContent = heard < 0 && beats >= 0 && $("count").checked ? `${beats + 1}` : ""
+  requestAnimationFrame(follow)
+}
+
+const saved = store.load()
+if (saved) { grid.splice(0, 16, ...saved.grid); $("bpm").value = saved.bpm; $("echo").checked = saved.echo; if (saved.lag) $("lag").value = saved.lag }
+$("lagv").textContent = $("lag").value
+
+;(async () => {
+  const bytes = Uint8Array.from(atob("__WASM__"), (c) => c.charCodeAt(0))
+  engine = (await WebAssembly.instantiate(bytes, {})).instance.exports
+  engine.__wasm_call_ctors?.()
+  instrument(saved); draw(); changed()
+  $("play").onclick = () => (source ? stop() : start(true))
+  $("new").onclick = phrase
+  $("radio").onclick = toggleRadio
+  // A timer, not the animation frame: the radio keeps going in a hidden tab.
+  setInterval(tune, 200)
+  $("bpm").oninput = changed
+  $("echo").onchange = changed
+  $("lag").oninput = () => { $("lagv").textContent = $("lag").value; remember() }
+  follow()
+})()
+</script>
+</html>

@@ -1,0 +1,9 @@
+Package {
+    name: "muse"
+    entry: "muse.main"
+    ffi: Ffi { symbols: ["muse_report", "muse_render", "muse_lilypond", "muse_score", "muse_events", "muse_blow", "muse_play"] }
+    deps: [
+        Dep { name: "rational", source: .Blood }
+        Dep { name: "audio", source: .Blood, caps: [] }
+    ]
+}

@@ -1,0 +1,218 @@
+/// The rest of the quintet. Parts: 0 bass, 1 saxophone, 2 violin, 3 piano, 4 electric
+/// guitar, 5 to 7 bandoneón, 8 percussion on the wood.
+namespace muse
+
+/// The violin, one player over the whole phrase: the string slips under the bow once a cycle
+/// (a sawtooth), the wood of the body colours it, and since the body stands still while the
+/// vibrato moves, every harmonic breathes its own way.
+pub fn violin(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let rate = SAMPLE_RATE.to_f64()
+    let frames = (total * rate).to_u64()
+    let out = std.Vec.filled<f32>(frames, 0.0f32)
+    let starts: Vec<f64> = []
+    let ends: Vec<f64> = []
+    let notes: Vec<i32> = []
+    let forces: Vec<f64> = []
+    for e in events {
+        if e.part == 2 {
+            let k = starts.len()
+            starts.push(std.num.max(seconds(e.onset, bpm) + 0.014 * quirk(k * 41 + e.midi.to_u64()), 0.0))
+            ends.push(seconds(e.onset, bpm) + seconds(e.dur, bpm))
+            notes.push(e.midi)
+            forces.push(e.level.to_f64() / 100.0)
+        }
+    }
+    if notes.len() == 0u64 { return out }
+    let places: [f64; 10] = [278.0, 405.0, 472.0, 556.0, 790.0, 1160.0, 1600.0, 2350.0, 2850.0, 3900.0]
+    let widths: [f64; 10] = [35.0, 70.0, 40.0, 50.0, 130.0, 190.0, 260.0, 520.0, 560.0, 1200.0]
+    let shares: [f64; 10] = [0.8, 0.8, 0.8, 0.9, 0.8, 1.3, 0.9, 1.5, 1.8, 0.7]
+    let body: [Band; 10] = [band(278.0, 35.0); 10]
+    for k in 0..10 { body[k] = band(places[k], widths[k]) }
+    let hair = band(3000.0, 3500.0)
+    let note = 0u64
+    let hz = midi_hz(notes[0])
+    let phase = 0.0f64
+    let level = 0.0f64
+    let shake = 0.0f64
+    let hold = 0.0f64
+    let lean = 0.0f64
+    let leaning = 0.0f64
+    let place = 0.0f64
+    let going = 0.0f64
+    let round = 0.0f64
+    let noise = 23u64
+    for i in 0..frames {
+        let t = i.to_f64() / rate
+        while note + 1 < notes.len() && t >= starts[note + 1] { note += 1u64 }
+        let age = t - starts[note]
+        let length = ends[note] - starts[note]
+        let sounding = age >= 0.0 && t < ends[note]
+        if !sounding && level < 0.00001 { continue }
+        let joined = note > 0 && starts[note] - ends[note - 1] < 0.04
+        let force = forces[note]
+        // A long soft note is drawn, a short loud one bitten.
+        let drawing = std.num.min(std.num.max(0.05 + 0.13 * (1.1 - force), 0.04), 0.35 * length)
+        let wanted = 0.0f64
+        if sounding {
+            let arc = 0.78 + 0.22 * std.f64.sin(3.141592653589793 * std.num.min(age / length, 1.0))
+            wanted = force * arc * (1.0 + 0.12 * lean) * (1.0 + 0.3 * std.num.max(force - 0.6, 0.0) * std.f64.exp(0.0 - age / 0.09))
+            // The bow turns between two notes: a breath of silence, never a hole.
+            if note + 1 < notes.len() && starts[note + 1] - ends[note] < 0.04 && ends[note] - t < 0.03 { wanted *= 0.45 }
+        }
+        level += (wanted - level) * (if wanted > level { 2.2 / (drawing * rate) } else { 1.0 / (0.035 * rate) })
+        // The finger slides the last of the way into a long note, and lands a hair off.
+        let target = midi_hz(notes[note]) * std.f64.exp(0.0018 * quirk(note * 17 + 3))
+        hz += (target - hz) * (if joined && length > 0.35 { 0.0011 } else if joined { 0.004 } else { 0.05 })
+        if i % 4800 == 0 { leaning = quirk(i / 4800u64 * 7 + 5) }
+        lean += (leaning - lean) * 0.0004
+        if i % 9000 == 0 { going = quirk(i / 9000u64 * 13 + 2) }
+        place += (going - place) * 0.0003
+        hold = std.num.min(std.num.max((age - 0.16) / 0.45, 0.0), 1.0)
+        shake += (5.3 + 0.5 * hold + 0.35 * lean) / rate
+        let wave = std.f64.sin(6.283185307179586 * shake)
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let hiss = noise.to_f64() / 1073741824.0 - 1.0
+        // Before it catches, the string hesitates: that is the scratch of an attack.
+        let catching = if age >= 0.0 { std.f64.exp(0.0 - age / 0.03) } else { 0.0 }
+        let step = hz * (1.0 + 0.0072 * hold * wave * (1.0 + 0.3 * lean) + 0.0009 * lean) * (1.0 + 0.05 * catching * hiss) / rate
+        phase += step
+        if phase >= 1.0 { phase -= 1.0 }
+        // The sawtooth, its corner rounded over two frames so that it does not alias.
+        let saw = 2.0 * phase - 1.0
+        if phase < step { let x = phase / step; saw -= x + x - x * x - 1.0 }
+        else if phase > 1.0 - step { let x = (phase - 1.0) / step; saw -= x * x + x + x + 1.0 }
+        // The hair of the bow is heard while the string slips.
+        let slipping = if phase < 0.18 { 1.0 } else { 0.35 }
+        let air = hair.step(hiss) * slipping * (0.13 + 0.6 * catching)
+        let x = saw + air
+        let sum = 0.1 * x
+        for k in 0..10 { 
+            // Where the bow touches is never the same place: each note favours its own colours.
+            let share = shares[k] * (1.0 + 0.28 * quirk(note * 47 + k * 3)) * (1.0 + (if k >= 7 { 0.75 } else if k >= 5 { -0.6 } else if k % 2 == 0 { 0.5 } else { -0.5 }) * place)
+            sum += share * body[k].step(x)
+        }
+        // Pressing opens the sound.
+        round += (sum - round) * 0.3
+        let open = std.num.min(std.num.max(0.08 + 0.8 * level + 0.3 * lean - 0.3 * std.num.max(1.0 - age / 0.25, 0.0), 0.05), 1.0)
+        out[i] = ((round + (sum - round) * open) * level * 0.2).to_f32()
+    }
+    out
+}
+
+/// The piano: felt on steel, two or three strings a note, a soundboard that is hit with them.
+fn piano(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let table = captured_piano()
+    let bitten = captured_piano_attack()
+    let at = piano_notes()
+    let out = std.Vec.filled<f32>((total * SAMPLE_RATE.to_f64()).to_u64(), 0.0f32)
+    let count = 0u64
+    for e in events {
+        if e.part == 3 {
+            count += 1u64
+            let start = onset_of(e, bpm, 0.008 * quirk(count * 53))
+            let force = weight_of(e, count)
+            let up = std.f64.pow(2.0, (e.midi - 60).to_f64() / 12.0)
+            ring(mut out, start, midi_hz(e.midi), e.midi, seconds(e.dur, bpm), force
+                Wire { loud: 0.16, touch: 0.003, stiff: 0.00035 * up * up, dying: 1.5 * std.f64.sqrt(up), lasting: 0.3, beating: 1.6, damped: 0.05, seed: count * 59 + 3 }, table, bitten, at)
+            knock(mut out, start, [96.0, 148.0, 214.0, 305.0, 470.0, 710.0], 0.07 * force * force, 38.0, 2.4, count * 5 + 1)
+        }
+    }
+    out
+}
+
+/// The electric guitar: a pick, a hollow body, and a small valve amplifier that gives way a little.
+fn guitar(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let table = captured_guitar()
+    let bitten = captured_guitar_attack()
+    let at = guitar_notes()
+    let out = std.Vec.filled<f32>((total * SAMPLE_RATE.to_f64()).to_u64(), 0.0f32)
+    let count = 0u64
+    for e in events {
+        if e.part == 4 {
+            count += 1u64
+            let start = onset_of(e, bpm, 0.01 * quirk(count * 61))
+            let force = weight_of(e, count)
+            ring(mut out, start, midi_hz(e.midi), e.midi, seconds(e.dur, bpm) + 0.05, force
+                Wire { loud: 0.16, touch: 0.0015, stiff: 0.00008, dying: 1.1, lasting: 0.35, beating: 1.1, damped: 0.06, seed: count * 67 + 5 }, table, bitten, at)
+            knock(mut out, start, [110.0, 205.0, 330.0, 480.0, 760.0, 1250.0], 0.02 * force, 60.0, 3.5, count * 3 + 2)
+        }
+    }
+    let cone = 0.0f64
+    let paper = 0.0f64
+    for i in 0..out.len() {
+        let x = out[i].to_f64() * 1.6
+        let bent = (x + 0.12 * x * x) / (1.0 + 0.5 * std.f64.abs(x))
+        cone += (bent - cone) * 0.55
+        paper += (cone - paper) * 0.55
+        out[i] = paper.to_f32()
+    }
+    out
+}
+
+fn onset_of(e: Event, bpm: i64, late: f64) -> u64 {
+    (std.num.max(seconds(e.onset, bpm) + late, 0.0) * SAMPLE_RATE.to_f64()).to_u64()
+}
+
+/// How hard a note is played: as written, more on the first of the bar, never twice the same.
+fn weight_of(e: Event, count: u64) -> f64 {
+    let strong = (e.onset.to_f64() * 2.0 + 0.5).to_i64() % 8 == 0
+    (1.0 + 0.14 * quirk(count * 59 + e.part)) * (if strong { 1.25 } else { 1.0 }) * e.level.to_f64() / 100.0
+}
+
+/// The wood and the bow as drums: a low note is a golpe on the box, a high one a chicharra,
+/// the scratch behind the violin's bridge.
+pub fn percussion(events: Vec<Event>, bpm: i64, total: f64) -> Vec<f32> {
+    let rate = SAMPLE_RATE.to_f64()
+    let out = std.Vec.filled<f32>((total * rate).to_u64(), 0.0f32)
+    let count = 0u64
+    let noise = 11u64
+    for e in events {
+        if e.part == 8 {
+            count += 1u64
+            let start = onset_of(e, bpm, 0.006 * quirk(count * 37))
+            let force = weight_of(e, count)
+            if e.midi < 60 {
+                knock(mut out, start, [84.0, 127.0, 183.0, 262.0, 395.0, 640.0], 0.4 * force, 24.0, 2.2, count * 13 + 4)
+                continue
+            }
+            // The hair catches and lets go of the short string, unevenly: a cicada.
+            let pace = 105.0 * (1.0 + 0.15 * quirk(count * 19))
+            let lasting = 0.1 * (1.0 + 0.2 * quirk(count * 23))
+            let near = band(1850.0 * (1.0 + 0.06 * quirk(count * 7)), 260.0)
+            let high = band(3300.0 * (1.0 + 0.06 * quirk(count * 29)), 500.0)
+            let top = band(5200.0, 1500.0)
+            let phase = 0.0f64
+            let grip = 1.0f64
+            for i in 0..(lasting * rate).to_u64() {
+                if start + i >= out.len() { break }
+                let part = i.to_f64() / (lasting * rate)
+                noise = (noise * 1103515245 + 12345) % 2147483648
+                let hiss = noise.to_f64() / 1073741824.0 - 1.0
+                phase += pace * (1.0 + 0.8 * part) / rate
+                if phase >= 1.0 { phase -= 1.0; grip = 1.0 + 0.5 * hiss }
+                let x = hiss * grip * std.f64.exp(0.0 - 5.0 * phase)
+                let shape = std.num.min(part / 0.12, 1.0) * (1.0 - part)
+                out[start + i] += ((1.4 * near.step(x) + 1.6 * high.step(x) + 0.8 * top.step(x)) * shape * force).to_f32()
+            }
+        }
+    }
+    out
+}
+
+/// The quintet around the saxophone, each on its own chair. Without the saxophone the violin,
+/// or the bellows, step forward.
+pub fn quintet(mut stage: Stage, events: Vec<Event>, bpm: i64, total: f64) {
+    let sung = false
+    let top = 0u64
+    for e in events {
+        if e.part == 1 { sung = true }
+        top = std.num.max(top, e.level)
+    }
+    // At the climax everybody plays out, but under the one who sings.
+    let under = if sung && top > 90u64 { 90.0 / top.to_f64() } else { 1.0 }
+    stage.seat(violin(events, bpm, total), if sung { under } else { 1.6 }, -0.45, 0.9)
+    stage.seat(piano(events, bpm, total), 1.0 * under, 0.4, 0.8)
+    stage.seat(guitar(events, bpm, total), 0.7 * under, 0.65, 0.7)
+    stage.seat(bandoneon(events, bpm, total), 0.8 * under, -0.22, 0.8)
+    stage.seat(percussion(events, bpm, total), 1.4 * under, 0.2, 1.0)
+}

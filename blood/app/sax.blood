@@ -1,0 +1,289 @@
+/// A synthetic saxophone: pure functions from a note to samples.
+namespace muse
+
+pub const SAMPLE_RATE: u64 = 48_000
+
+fn midi_hz(midi: i32) -> f64 {
+    440.0 * std.f64.pow(2.0, (midi - 69).to_f64() / 12.0)
+}
+
+/// Rises in 30 ms, falls in the last 60 ms, silent outside the note.
+fn envelope(t: f64, seconds: f64) -> f64 {
+    let attack = std.num.min(t / 0.03, 1.0)
+    let release = std.num.min((seconds - t) / 0.06, 1.0)
+    std.num.max(std.num.min(attack, release), 0.0)
+}
+
+/// Eight harmonics, a vibrato that arrives late, and a little breath.
+pub fn sax_note(midi: i32, seconds: f64) -> Vec<f32> {
+    let loudness: [f64; 8] = [1.0, 0.75, 0.62, 0.42, 0.30, 0.19, 0.13, 0.08]
+    let frames = (seconds * SAMPLE_RATE.to_f64()).to_u64()
+    let hz = midi_hz(midi)
+    let out: Vec<f32> = []
+    let phase = 0.0
+    let noise = 7u64
+    for i in 0..frames {
+        let t = i.to_f64() / SAMPLE_RATE.to_f64()
+        let depth = 0.006 * std.num.min(std.num.max((t - 0.18) / 0.25, 0.0), 1.0)
+        phase += hz * (1.0 + depth * std.f64.sin(6.283185307179586 * 5.2 * t)) / SAMPLE_RATE.to_f64()
+        let tone = 0.0
+        for h in 0..8 {
+            tone += loudness[h] * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
+        }
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let breath = (noise.to_f64() / 1073741824.0 - 1.0) * 0.05
+        out.push(((tone * 0.11 + breath * 0.12) * envelope(t, seconds)).to_f32())
+    }
+    out
+}
+
+/// The captured alto, played as a phrase by someone: the line swells towards its middle and
+/// the tone opens as it gets louder, a note starts with the captured attack, some are
+/// leaned into from the step above, some ghosted, a last note may fall away.
+///
+/// With a bank of recordings (see `horn.blood`) the same player blows a real alto: pitch,
+/// dynamics and gestures are decided here either way. Without one, the harmonics are summed.
+pub fn sax_phrase(line: Vec<Blown>, total: f64, tone: Tone, bank: [u8]) -> Vec<f32> {
+    let real = is_horn(bank)
+    let horn = Horn.new(tone.take)
+    let table = captured_alto()
+    let bitten = captured_alto_attack()
+    let at = alto_notes()
+    let levels: [f64; 20] = [0.0; 20]
+    let start_of: [f64; 20] = [0.0; 20]
+    let loaded = 0
+    let rate = SAMPLE_RATE.to_f64()
+    let frames = (total * rate).to_u64()
+    let out: Vec<f32> = []
+    // A different phrase is played differently: every choice below hangs on its notes.
+    let salt = 1u64 + tone.take * 7919u64
+    let finish = 0.001
+    for n in line {
+        salt = (salt * 31 + n.midi.to_u64() + (n.seconds * 1000.0).to_u64()) % 100000
+        finish = std.num.max(finish, n.start + n.seconds)
+    }
+    let ornaments = line.len() > 2
+    // What the writer asked for is played as asked; the player invents only on the rest,
+    // as much as `fancy` allows.
+    let fancy = tone.fancy
+    let note = 0u64
+    let hz = 0.0f64
+    let level = 0.0
+    let open = 0.0
+    let phase = 0.0
+    let shake = 0.0
+    let noise = 7u64
+    let tilt = 0.86 + 0.28 * tone.bright
+    // Breath is air through a mouthpiece: a band around 2 kHz, never a full hiss.
+    let swallowed = false
+    let air = formant(1900.0, 1300.0)
+    let chiff = formant(1200.0, 700.0)
+    let now: [f64; 20] = [0.0; 20]
+    let drift = 0.0
+    let drifting = 0.0
+    let leaning = 0.0
+    let mood = 0.0
+    let mouth = 0.0
+    let rough = 0.0
+    let mouthing = 0.0
+    for i in 0..frames {
+        let t = i.to_f64() / rate
+        while note + 1 < line.len() && t >= line[note + 1].start { note += 1u64 }
+        let playing = line.len() > 0 && t >= line[note].start && t < line[note].start + line[note].seconds
+        let age = if playing { t - line[note].start } else { 0.0 }
+        let own = salt + note * 7
+        let wanted = 0.0
+        let bite = 0.0
+        let tongued = false
+        let touching = false
+        let closing = false
+        let dynamic = 0.8
+        let how = if playing { line[note].how } else { 0u64 }
+        // How far through the note we are, and the seconds left of it.
+        let through = if playing { age / line[note].seconds } else { 0.0 }
+        let left = if playing { line[note].seconds - age } else { 0.0 }
+        let written = how != 0u64
+        let free = ornaments && !written
+        if playing {
+            touching = is_touching(line, note)
+            tongued = is_tongued(line, note, salt, fancy, real)
+            // A recording brings its own attack.
+            let touch = if tongued && !real { 0.25 + 0.75 * std.num.min(age / 0.028, 1.0) } else { 1.0 }
+            let last = note + 1 >= line.len() || line[note + 1].start - (line[note].start + line[note].seconds) > 0.03
+            let fall = if last { std.num.min((line[note].start + line[note].seconds - t) / 0.09, 1.0) } else { 1.0 }
+            // The arc of the phrase, then the note's own weight.
+            let arc = 0.68 + 0.42 * std.f64.sin(3.141592653589793 * std.num.min(t / finish, 1.0))
+            let ghost: f64 = if free && line[note].seconds < 0.34 && quirk(own + 6) < 1.1 * fancy - 1.0 { 0.3 } else { 1.0 }
+            swallowed = has(how, 10u64) || ghost < 1.0
+            let swell = 1.0 + 0.14 * std.f64.sin(3.141592653589793 * std.num.min(age / line[note].seconds, 1.0))
+            let surge = 1.0 + 0.35 * line[note].drama * std.num.min(age / line[note].seconds, 1.0)
+            dynamic = arc * ghost * line[note].accent * line[note].level * (1.0 + 0.1 * quirk(own + 1))
+            wanted = touch * fall * dynamic * swell * surge
+            if real && tongued {
+                // Softly the reed takes its time to speak, longer up high; loud, the tongue
+                // lets go of a pressure already built, and the note starts above where it stays.
+                let soft = std.num.min(std.num.max((0.7 - dynamic) / 0.35, 0.0), 1.0)
+                let high = std.num.min(std.num.max((line[note].midi - 62).to_f64() / 14.0, 0.0), 1.0)
+                let speaking = std.num.min(0.2 * soft * high, 0.3 * line[note].seconds)
+                if speaking > 0.004 { wanted *= std.num.min(0.12 + 0.88 * age / speaking, 1.0) }
+                wanted *= 1.0 + 0.45 * (1.0 - soft) * std.f64.exp(0.0 - age / 0.05)
+            }
+            // sforzando-piano: struck hard, then held back and let grow.
+            if has(how, 8u64) { wanted *= if age < 0.09 { 1.7 } else { 0.35 + 0.65 * through * through } }
+            if has(how, 9u64) { wanted *= 0.25 + 1.35 * through }
+            if has(how, 10u64) { wanted *= 0.2 }
+            if has(how, 7u64) { wanted *= 0.65 }
+            if has(how, 13u64) { wanted *= 1.8 * std.f64.pow(2.0, 0.0 - age / 0.03) }
+            if has(how, 1u64) { wanted *= std.num.min(left / 0.25, 1.0) }
+            // The tongue closes the reed for a moment before it lets the next note go.
+            if real && note + 1 < line.len() && is_touching(line, note + 1) && is_tongued(line, note + 1, salt, fancy, real) {
+                closing = left < 0.035
+                wanted *= std.num.min(left / 0.035, 1.0)
+            }
+            bite = if tongued { std.num.max(1.0 - age / 0.11, 0.0) } else { 0.0 }
+            // The arrastre: an accented tango note is dragged into from further below.
+            let drag = if line[note].accent > 1.0 { 0.9 } else { 0.45 }
+            let scoop = if touching { 0.0 } else { std.num.max(1.0 - age / 0.09, 0.0) * drag * (if real { 0.3 } else { 1.0 }) }
+            // An appoggiatura: now and then the note is leaned into from a tone above.
+            let grace = if free && line[note].seconds > 0.5 && age < 0.085 && quirk(own + 7) > 1.0 - 1.1 * fancy { 2 } else { 0 }
+            // A fall: the last note before a breath sometimes drops away.
+            let dying = line[note].start + line[note].seconds - t
+            let drop = if free && last && line[note].seconds > 0.6 && quirk(own + 8) > 1.0 - 1.4 * fancy { std.num.max(1.0 - dying / 0.16, 0.0) * 1.8 } else { 0.0 }
+            let cents = 3.0 * quirk(own + 2)
+            // The written gestures, in semitones away from the note.
+            let bent = 0.0f64
+            if has(how, 0u64) { bent -= 2.0 * std.num.max(1.0 - age / 0.18, 0.0) }
+            let ending = std.num.max(1.0 - left / std.num.min(0.45, 0.6 * line[note].seconds), 0.0)
+            if has(how, 1u64) { bent -= 7.0 * ending * ending }
+            if has(how, 2u64) { bent += 6.0 * ending * ending }
+            if has(how, 3u64) && through > 0.15 && through < 0.7 { bent -= 1.3 * std.f64.sin(3.141592653589793 * (through - 0.15) / 0.55) }
+            if has(how, 4u64) && note + 1 < line.len() {
+                let way = std.num.max((through - 0.35) / 0.65, 0.0)
+                bent += way * (line[note + 1].midi - line[note].midi).to_f64()
+            }
+            let sag: f64 = if swallowed { 0.25 } else { 0.0 }
+            let target = midi_hz(line[note].midi + grace) * std.f64.pow(2.0, (cents / 100.0 + bent - sag - scoop - drop) / 12.0)
+            let glide: f64 = if written { 0.02 } else if tongued { 0.01 } else { 0.003 }
+            hz = if hz == 0.0 || !touching { target } else { hz + (target - hz) * glide }
+        }
+        if real && playing && tongued && note != horn.note {
+            level = wanted
+            open = wanted
+        }
+        level += (wanted - level) * (if wanted > level { 0.0035 * (1.0 + 0.5 * quirk(own + 3)) } else if closing { 0.004 } else { 0.0014 })
+        // Louder is brighter, and the reed takes a moment to open.
+        open += (wanted - open) * 0.0012
+        let late = std.num.min(std.num.max((age - 0.22) / 0.45, 0.0), 1.0)
+        let depth: f64 = 0.013 * tone.vibrato * late * (1.0 + 0.3 * quirk(own + 9))
+        // Molto vibrato starts early and wide; senza vibrato stills the lip.
+        if has(how, 11u64) { depth = 0.032 * std.num.min(age / 0.2, 1.0) }
+        // A recorded player already lives: the lip adds little, late. Measured on a real alto,
+        // about 7 cents each way; `!vib` asks for twice that. The breath wavers on its own, never in time with it.
+        if real {
+            depth = 0.0075 * tone.vibrato * late
+            if has(how, 11u64) { depth = 0.0085 * std.num.min(std.num.max((age - 0.15) / 0.3, 0.0), 1.0) }
+        }
+        if has(how, 12u64) { depth = 0.0 }
+        // The lip is never still: a new small target ten times a second, reached slowly.
+        if i % 4800 == 0 { drifting = 0.0022 * quirk(i + salt) }
+        // Nor is the air: the tone opens and closes a little, several times in a held note.
+        if i % 9600 == 0 { leaning = quirk(i * 3 + salt) }
+        if i % 7200 == 0 { mouthing = quirk(i * 5 + salt + 11) }
+        mood += (leaning - mood) * 0.0004
+        mouth += (mouthing - mouth) * 0.0003
+        drift += (drifting - drift) * 0.0006
+        // The vibrato quickens as the note goes on, and moves the loudness too.
+        // Measured on tenor and alto players: their vibrato sits near 4 to 5 a second.
+        shake += (3.9 + 0.9 * late + 0.3 * quirk(own + 4)) / rate
+        let wave = std.f64.sin(6.283185307179586 * shake)
+        phase += hz * (1.0 + drift + depth * wave) / rate
+        if playing && line[note].midi != loaded {
+            loaded = line[note].midi
+            for h in 0..20 {
+                levels[h] = captured_level(table, at, loaded, h)
+                start_of[h] = captured_level(bitten, at, loaded, h)
+            }
+        }
+        let sum = 0.0
+        let shade = tilt * (0.55 + 0.4 * std.num.min(open, 1.3) + 0.06 * wave * late)
+        if has(how, 7u64) { shade *= 0.45 }
+        if swallowed { shade *= 0.4 }
+        if has(how, 5u64) || has(how, 14u64) { shade *= 1.18 }
+        // The altissimo is thin: few partials are left up there.
+        if playing && line[note].midi >= 81 { shade *= 0.7 }
+        let weight = 1.0
+        if real {
+            if playing { horn.follow(note, line[note].midi, hz, phase, tongued, 0.45 + 0.15 * quirk(own + 10), level) }
+            // The colour comes from which recording is heard, then from how open the tone is.
+            let loud = std.num.min(std.num.max((open - 0.4) / 0.3 + 0.3 * mood, 0.0), 1.0)
+            if has(how, 5u64) || has(how, 13u64) || has(how, 14u64) { loud = 1.0 }
+            if has(how, 7u64) || swallowed { loud = 0.0 }
+            let shine = (0.55 + 0.9 * tone.bright) * (1.0 + 0.4 * mood)
+            if has(how, 7u64) { shine *= 0.4 }
+            if swallowed { shine *= 0.3 }
+            let broken: f64 = if has(how, 14u64) { 0.6 } else { 0.0 }
+            // Past the last recorded note the highest one is stretched, and its brilliance held back.
+            if playing && line[note].midi > 80 { shine *= std.f64.pow(0.9, (line[note].midi - 80).to_f64()) }
+            // The mouth wanders once the note is placed, not while it speaks.
+            let settled = std.num.min(std.num.max((age - 0.12) / 0.4, 0.0), 1.0)
+            let soft = 0.85 * std.num.min(std.num.max((0.85 - open) / 0.5, 0.0), 1.0)
+            sum = horn.step(bank, phase, hz, level, Colour { loud, air: shine, broken, soft, throat: 0.17 * mouth * settled, teeth: (0.4 * mood - 0.2 * mouth) * settled })
+        } else { for h in 0..20 {
+            now[h] += (levels[h] * (1.0 - bite) + start_of[h] * bite - now[h]) * 0.004
+            sum += now[h] * weight * std.f64.sin(6.283185307179586 * phase * (h + 1).to_f64())
+            weight *= shade
+        } }
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let hiss = noise.to_f64() / 1073741824.0 - 1.0
+        // A voice is unsteady, not hissing: white noise here would crackle.
+        rough += (hiss - rough) * 0.05
+        let rasp = 1.0 + 0.6 * tone.growl * std.f64.sin(6.283185307179586 * 31.0 * t + hiss)
+        // Growl is the voice beating against the reed; flutter-tongue chops the air.
+        if has(how, 5u64) {
+            // The sung voice sits a minor third below, so the beating follows the note.
+            let sung = std.f64.sin(6.283185307179586 * phase * 0.8409 + 2.0 * rough + 2.0 * wave)
+            rasp *= 1.0 + 0.55 * sung
+        }
+        if has(how, 6u64) { rasp *= std.num.min(std.num.max(0.55 + 1.3 * std.f64.sin(6.283185307179586 * 23.0 * t), 0.05), 1.0) }
+        // A split tone: a second note breaks out of the first, not quite in tune with it.
+        if has(how, 14u64) && !real {
+            sum += 0.55 * std.f64.sin(6.283185307179586 * phase * 1.52) + 0.3 * std.f64.sin(6.283185307179586 * phase * 2.53)
+        }
+        // A puff of air starts a tongued note and dies in a few hundredths of a second.
+        let puff = if playing { std.num.max(1.0 - age / 0.045, 0.0) } else { 0.0 }
+        let subtone = if has(how, 7u64) { 0.35 } else { 0.0 }
+        let knock = if has(how, 13u64) { 0.9 * puff } else { 0.0 }
+        let breathing = air.step(hiss) * (0.06 * tone.breath + 0.05 * subtone) + chiff.step(hiss) * (0.3 * puff * tone.breath + knock)
+        // The recordings already carry their level, each its own while one melts into the next.
+        let tube = if real { sum } else { sum * 0.11 * level }
+        let tremolo = if real { 0.2 * mood * late } else { 0.09 * wave * late }
+        out.push((tube * rasp * (1.0 + tremolo) + breathing * level).to_f32())
+    }
+    out
+}
+
+/// Does this note start where the one before ends?
+fn is_touching(line: Vec<Blown>, note: u64) -> bool {
+    note > 0 && line[note].start - (line[note - 1].start + line[note - 1].seconds) < 0.03
+}
+
+/// Is this note started with the tongue? After a silence always; inside a line when it is
+/// not slurred and the player feels like it. On the recordings the tongue is the rule, since
+/// that is where a real attack is heard: only `!slur`, the end of a glissando and, with
+/// some fancy, one plain note in four are joined to the note before.
+fn is_tongued(line: Vec<Blown>, note: u64, salt: u64, fancy: f64, real: bool) -> bool {
+    let how = line[note].how
+    if real && is_touching(line, note) {
+        let joined = how == 0u64 && quirk(salt + note * 7 + 5) < 1.2 * fancy - 1.1
+        return !has(how, 15u64) && !has(line[note - 1].how, 4u64) && !joined
+    }
+    !has(how, 15u64) && (!is_touching(line, note) || (how == 0u64 && quirk(salt + note * 7 + 5) > 1.0 - 1.5 * fancy))
+}
+
+/// A number from -1 to 1 that depends only on its seed: a player's quirk, the same at
+/// every render.
+fn quirk(seed: u64) -> f64 {
+    let x = (seed * 1103515245 + 12345) % 2147483648
+    let y = (x * 1103515245 + 12345) % 2147483648
+    y.to_f64() / 1073741824.0 - 1.0
+}

@@ -1,0 +1,100 @@
+/// What makes a sound acoustic: strings that are not quite harmonic and die at two speeds,
+/// bodies of wood that answer some notes more than others, and a noise made by the player.
+namespace muse
+
+/// A resonance whose peak lets a sine through unchanged.
+@derive(Copy)
+struct Band { a: f64, b: f64, gain: f64, past: f64 = 0.0, older: f64 = 0.0, one: f64 = 0.0, two: f64 = 0.0 }
+
+fn band(hz: f64, width: f64) -> Band {
+    let r = std.f64.exp(0.0 - 3.141592653589793 * width / SAMPLE_RATE.to_f64())
+    Band { a: 2.0 * r * std.f64.cos(6.283185307179586 * hz / SAMPLE_RATE.to_f64()), b: r * r, gain: 0.5 * (1.0 - r * r) }
+}
+
+fn Band.step(mut f: Band, x: f64) -> f64 {
+    let y = f.gain * (x - f.older) + f.a * f.one - f.b * f.two
+    f.older = f.past
+    f.past = x
+    f.two = f.one
+    f.one = y
+    y
+}
+
+/// One string: how stiff it is, how fast it dies (a second), the share that dies slowly, and
+/// how far apart in cents its two ways of swinging are. `touch` is how long the finger, the
+/// pick or the hammer stays on it.
+@derive(Copy)
+struct Wire { loud: f64, touch: f64, stiff: f64, dying: f64, lasting: f64, beating: f64, damped: f64, seed: u64 }
+
+/// Adds a struck or plucked note. The captured attack says how hard each partial is struck,
+/// the captured held note how much sooner than the first it dies.
+fn ring(mut out: Vec<f32>, start: u64, hz: f64, midi: i32, length: f64, force: f64, w: Wire, table: [[f64; 20]; 5], bitten: [[f64; 20]; 5], at: [i32; 5]) {
+    let rate = SAMPLE_RATE.to_f64()
+    let held = (length * rate).to_u64()
+    let frames = std.num.min(held + (w.damped * 5.0 * rate).to_u64(), if out.len() > start { out.len() - start } else { 0u64 })
+    let damping = std.f64.exp(0.0 - 1.0 / (w.damped * rate))
+    let leaving = (w.touch * rate).to_u64() + 1u64
+    let struck = std.num.min(force, 1.15)
+    for h in 0..20 {
+        let n = (h + 1).to_f64()
+        let own = hz * n * std.f64.sqrt(1.0 + w.stiff * n * n)
+        if own > 11000.0 { break }
+        let first = captured_level(bitten, at, midi, h)
+        let later = captured_level(table, at, midi, h)
+        // Never struck in the same place twice; softer is rounder.
+        let level = first * (1.0 + 0.3 * quirk(w.seed * 31 + h * 7)) * std.f64.pow(struck, 0.13 * h.to_f64()) * force * w.loud
+        if level < 0.0001 { continue }
+        let sooner = std.num.min(std.num.max(std.f64.ln((first + 0.0005) / (later + 0.0005)) / 0.35, 0.0), 9.0)
+        let speed = w.dying * (1.0 + 0.1 * h.to_f64()) + sooner
+        for way in 0..2 {
+            let share = if way == 0 { 1.0 - w.lasting } else { w.lasting }
+            let r = std.f64.exp(0.0 - speed * (if way == 0 { 1.5 } else { 0.4 }) / rate)
+            let apart = std.f64.pow(2.0, (if way == 0 { -0.5 } else { 0.5 }) * w.beating * (1.0 + 0.4 * quirk(w.seed + h * 13)) / 1200.0)
+            let turn = 6.283185307179586 * own * apart / rate
+            let a = 2.0 * r * std.f64.cos(turn)
+            let b = r * r
+            let one = 0.0f64
+            let two = 0.0 - level * share * std.f64.sin(turn) / r
+            let gone = 1.0f64
+            for i in 0..frames {
+                let y = a * one - b * two
+                two = one
+                one = y
+                if i > held { gone *= damping }
+                let on = if i < leaving { let x = i.to_f64() / leaving.to_f64(); x * x * (3.0 - 2.0 * x) } else { 1.0 }
+                out[start + i] += (y * gone * on).to_f32()
+            }
+        }
+    }
+}
+
+/// A blow on wood: each mode of the box rings a little, after a short click.
+fn knock(mut out: Vec<f32>, start: u64, modes: [f64; 6], force: f64, dying: f64, click: f64, seed: u64) {
+    let rate = SAMPLE_RATE.to_f64()
+    let frames = (0.35 * rate).to_u64()
+    for m in 0..6 {
+        let hz = modes[m] * (1.0 + 0.03 * quirk(seed * 7 + m))
+        let r = std.f64.exp(0.0 - dying * (1.0 + 0.35 * m.to_f64()) / rate)
+        let turn = 6.283185307179586 * hz / rate
+        let a = 2.0 * r * std.f64.cos(turn)
+        let one = 0.0f64
+        let two = 0.0 - force * (0.65 + 0.35 * quirk(seed * 11 + m)) * std.f64.sin(turn) / (1.0 + 0.45 * m.to_f64())
+        for i in 0..frames {
+            if start + i >= out.len() { break }
+            let y = a * one - r * r * two
+            two = one
+            one = y
+            let on = std.num.min(i.to_f64() / 48.0, 1.0)
+            out[start + i] += (y * on).to_f32()
+        }
+    }
+    let noise = seed * 977 + 7u64
+    let skin = band(1500.0 * (1.0 + 0.2 * quirk(seed)), 1800.0)
+    for i in 0..(0.03 * rate).to_u64() {
+        if start + i >= out.len() { break }
+        let t = i.to_f64() / rate
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        let x = skin.step(noise.to_f64() / 1073741824.0 - 1.0)
+        out[start + i] += (x * force * click * std.num.min(t / 0.0008, 1.0) * std.f64.exp(0.0 - t / 0.004)).to_f32()
+    }
+}
